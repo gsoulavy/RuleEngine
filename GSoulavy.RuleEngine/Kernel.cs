@@ -2,7 +2,7 @@
 
 namespace GSoulavy.RuleEngine
 {
-   public partial class Kernel : IRuleEngine
+   public partial class Kernel : IParameterizedRuleEngine
    {
       private const int DefaultExpressionCacheCapacity = 256;
       private readonly CompiledExpressionCache _expressions;
@@ -29,49 +29,58 @@ namespace GSoulavy.RuleEngine
          _expressions = new CompiledExpressionCache(expressionCacheCapacity);
       }
 
-      public bool Validate<T>(T fact, string rule)
-      {
-         return Evaluate<T, bool>(fact, rule);
-      }
+      public bool Validate<T>(T fact, string rule) => Validate(fact, rule, null);
 
-      public bool ValidateAll<T>(T fact, string? key = null)
+      public bool Validate<T>(T fact, string rule, object? parameters) => Evaluate<T, bool>(fact, rule, parameters);
+
+      public bool ValidateAll<T>(T fact, string? key = null) => ValidateAll(fact, key, null);
+
+      public bool ValidateAll<T>(T fact, string? key, object? parameters)
+         => ValidateGroup(fact, key, new RuleParameters(parameters), requireAll: true);
+
+      public bool ValidateAny<T>(T fact, string? key = null) => ValidateAny(fact, key, null);
+
+      public bool ValidateAny<T>(T fact, string? key, object? parameters)
+         => ValidateGroup(fact, key, new RuleParameters(parameters), requireAll: false);
+
+      private bool ValidateGroup<T>(T fact, string? key, RuleParameters parameters, bool requireAll)
       {
          var matched = false;
+         var hasRequired = false;
          foreach (var rule in _rules)
          {
             if (!rule.IsEnabled || !MatchesKey(rule, key))
                continue;
 
             matched = true;
-            if (!Validate(fact, rule.Expression))
-               return false;
+            var passed = _expressions.GetOrCompile<T, bool>(rule.Expression, parameters, out _).Invoke(fact);
+            if (rule.Severity != RuleSeverity.Error)
+               continue;
+
+            hasRequired = true;
+            if (requireAll ? !passed : passed)
+               return passed;
          }
 
-         return matched;
+         return matched && (requireAll || !hasRequired);
       }
 
-      public bool ValidateAny<T>(T fact, string? key = null)
-      {
-         foreach (var rule in _rules)
-         {
-            if (rule.IsEnabled && MatchesKey(rule, key) && Validate(fact, rule.Expression))
-               return true;
-         }
+      public TR Evaluate<T, TR>(T fact, string rule) => Evaluate<T, TR>(fact, rule, null);
 
-         return false;
-      }
-
-      public TR Evaluate<T, TR>(T fact, string rule)
-      {
-         var evaluate = Compile<T, TR>(rule);
-         return evaluate(fact);
-      }
+      public TR Evaluate<T, TR>(T fact, string rule, object? parameters)
+         => GetExpression<T, TR>(rule, parameters).Invoke(fact);
 
       /// <summary>Gets a reusable delegate for the expression, fact type and result type.</summary>
-      public Func<T, TR> Compile<T, TR>(string rule)
+      public Func<T, TR> Compile<T, TR>(string rule) => Compile<T, TR>(rule, null);
+
+      /// <summary>Bind this call's parameter values to a cached expression.</summary>
+      public Func<T, TR> Compile<T, TR>(string rule, object? parameters)
+         => GetExpression<T, TR>(rule, parameters).AsDelegate();
+
+      private CompiledExpressionCache.BoundExpression<T, TR> GetExpression<T, TR>(string rule, object? parameters)
       {
          CheckExpression(rule);
-         return _expressions.GetOrCompile<T, TR>(rule, out _);
+         return _expressions.GetOrCompile<T, TR>(rule, new RuleParameters(parameters), out _);
       }
 
       public CacheStatistics GetCacheStatistics() => _expressions.GetStatistics();

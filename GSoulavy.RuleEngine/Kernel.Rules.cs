@@ -39,7 +39,30 @@ namespace GSoulavy.RuleEngine
       /// <summary>Replaces the entire rule set in one write. All replacements receive new IDs.</summary>
       public void ReplaceRules(IEnumerable<IRule> rules)
       {
-         var replacements = CreateRegistrations(rules);
+         Publish(CreateRegistrations(rules));
+      }
+
+      /// <summary>Compile a proposed batch without invoking predicates or changing the active set.</summary>
+      public ValidationResult CheckProposedRules<T>(IEnumerable<IRule> rules, object? parameters = null)
+         => CheckCandidates<T>(CreateRegistrations(rules), parameters);
+
+      /// <summary>Publish the exact snapshot checked, only for a nonempty, successfully compiled batch.</summary>
+      public bool TryReplaceRules<T>(IEnumerable<IRule> rules, out ValidationResult report, object? parameters = null)
+      {
+         var candidates = CreateRegistrations(rules);
+         report = CheckCandidates<T>(candidates, parameters);
+         if (!report.IsValid)
+            return false;
+
+         Publish(candidates);
+         return true;
+      }
+
+      private ValidationResult CheckCandidates<T>(RuleInfo[] rules, object? parameters)
+         => InspectRules<T>(rules, default!, null, ValidationMode.Check, new RuleParameters(parameters));
+
+      private void Publish(RuleInfo[] replacements)
+      {
          lock (_writeLock)
             _rules = replacements;
       }

@@ -4,11 +4,16 @@ using System.Linq.Dynamic.Core.Exceptions;
 namespace GSoulavy.RuleEngine
 {
    /// <summary>One rule's outcome. A direct expression has no registration ID or key.</summary>
-   public sealed class RuleResult
+   public sealed class RuleResult : IRuleMetadata
    {
       public Guid? RuleId { get; }
       public string? Key { get; }
       public string Expression { get; }
+      public string? Code { get; }
+      public string? Name { get; }
+      /// <summary>The configured message only when a predicate returned false.</summary>
+      public string? FailureMessage { get; }
+      public RuleSeverity Severity { get; }
       public ValidationStatus Status { get; }
       public bool IsValid => Status == ValidationStatus.Passed;
       public RuleError? Error { get; }
@@ -24,6 +29,10 @@ namespace GSoulavy.RuleEngine
          Error = error;
          Status = error != null ? ValidationStatus.Error :
             passed ? ValidationStatus.Passed : ValidationStatus.Failed;
+         Code = rule?.Code;
+         Name = rule?.Name;
+         Severity = rule?.Severity ?? RuleSeverity.Error;
+         FailureMessage = Status == ValidationStatus.Failed ? rule?.FailureMessage : null;
          Elapsed = elapsed;
          CacheHit = cacheHit;
       }

@@ -16,8 +16,8 @@ namespace GSoulavy.RuleEngine
       };
 
       private readonly int _capacity;
-      private readonly Dictionary<(string Rule, Type Signature), LinkedListNode<Entry>> _entries =
-         new Dictionary<(string Rule, Type Signature), LinkedListNode<Entry>>();
+      private readonly Dictionary<(string Rule, Type Signature, ParameterSchema Schema), LinkedListNode<Entry>> _entries =
+         new Dictionary<(string Rule, Type Signature, ParameterSchema Schema), LinkedListNode<Entry>>();
       private readonly LinkedList<Entry> _recency = new LinkedList<Entry>();
       private long _hits;
       private long _misses;
@@ -38,9 +38,34 @@ namespace GSoulavy.RuleEngine
          }
       }
 
-      public Func<T, TR> GetOrCompile<T, TR>(string rule, out bool cacheHit)
+      // Direct evaluations use this value type. Only Compile needs a delegate bound to a caller's values.
+      internal readonly struct BoundExpression<T, TR>
       {
-         var key = (rule, typeof(Func<T, TR>));
+         private readonly Delegate _function;
+         private readonly object? _values;
+
+         public BoundExpression(Delegate function, object? values)
+         {
+            _function = function;
+            _values = values;
+         }
+
+         public TR Invoke(T fact) => _function is Func<T, TR> plain
+            ? plain(fact)
+            : ((Func<T, object?, TR>)_function)(fact, _values);
+
+         public Func<T, TR> AsDelegate() => _function as Func<T, TR> ?? Invoke;
+      }
+
+      public BoundExpression<T, TR> GetOrCompile<T, TR>(string rule, RuleParameters parameters, out bool cacheHit)
+      {
+         var function = GetDelegate<T, TR>(rule, parameters.Schema, out cacheHit);
+         return new BoundExpression<T, TR>(function, parameters.Values);
+      }
+
+      private Delegate GetDelegate<T, TR>(string rule, ParameterSchema schema, out bool cacheHit)
+      {
+         var key = (rule, typeof(Func<T, TR>), schema);
          LinkedListNode<Entry> node;
          lock (_entries)
          {
@@ -48,7 +73,7 @@ namespace GSoulavy.RuleEngine
             if (!cacheHit)
             {
                _misses++;
-               node = new LinkedListNode<Entry>(CreateEntry<T, TR>(rule));
+               node = new LinkedListNode<Entry>(CreateEntry<T, TR>(rule, schema));
                _entries.Add(key, node);
             }
             else
@@ -62,7 +87,7 @@ namespace GSoulavy.RuleEngine
                      _recency.Remove(node);
                      _recency.AddFirst(node);
                   }
-                  return (Func<T, TR>)node.Value.Function.Value;
+                  return node.Value.Function.Value;
                }
             }
          }
@@ -70,7 +95,7 @@ namespace GSoulavy.RuleEngine
          // Share the pending compilation without holding the cache lock during parsing.
          try
          {
-            return (Func<T, TR>)node.Value.Function.Value;
+            return node.Value.Function.Value;
          }
          finally
          {
@@ -104,23 +129,32 @@ namespace GSoulavy.RuleEngine
          }
       }
 
-      private static Entry CreateEntry<T, TR>(string rule)
+      private static Entry CreateEntry<T, TR>(string rule, ParameterSchema schema)
       {
-         return new Entry((rule, typeof(Func<T, TR>)), () =>
+         return new Entry((rule, typeof(Func<T, TR>), schema), () =>
          {
             var parameter = Expression.Parameter(typeof(T), "f");
+            if (schema.IsEmpty && rule.IndexOf('@') < 0)
+               return DynamicExpressionParser.ParseLambda(
+                  typeof(Func<T, TR>), RuleParsingConfig, new[] {parameter}, typeof(TR), rule).Compile();
+
+            var values = Expression.Parameter(typeof(object), "values");
+            var symbols = schema.Bind(RuleParsingConfig, rule, values);
+            // Parse with one implicit fact so bare properties and nested lambdas keep their scope.
             var lambda = (Expression<Func<T, TR>>)DynamicExpressionParser.ParseLambda(
-               typeof(Func<T, TR>), RuleParsingConfig, new[] {parameter}, typeof(TR), rule);
-            return lambda.Compile();
+               typeof(Func<T, TR>), RuleParsingConfig, new[] {parameter}, typeof(TR), rule, symbols);
+            if (schema.IsEmpty)
+               return lambda.Compile();
+            return Expression.Lambda<Func<T, object?, TR>>(lambda.Body, parameter, values).Compile();
          });
       }
 
       private sealed class Entry
       {
-         public (string Rule, Type Signature) Key { get; }
+         public (string Rule, Type Signature, ParameterSchema Schema) Key { get; }
          public Lazy<Delegate> Function { get; }
 
-         public Entry((string Rule, Type Signature) key, Func<Delegate> compile)
+         public Entry((string Rule, Type Signature, ParameterSchema Schema) key, Func<Delegate> compile)
          {
             Key = key;
             Function = new Lazy<Delegate>(compile);
