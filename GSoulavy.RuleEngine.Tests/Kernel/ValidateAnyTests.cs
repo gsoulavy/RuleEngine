@@ -6,7 +6,7 @@ namespace GSoulavy.RuleEngine.Tests.Kernel
 {
    public class ValidateAnyTests
    {
-      [Fact(DisplayName = "ValidateAll[with param]: false")]
+      [Fact(DisplayName = "ValidateAny[with param]: false")]
       public void ValidateAnyW_False()
       {
          // Arrange
@@ -24,7 +24,7 @@ namespace GSoulavy.RuleEngine.Tests.Kernel
          Assert.False(result);
       }
 
-      [Fact(DisplayName = "ValidateAll[with param]: true")]
+      [Fact(DisplayName = "ValidateAny[with param]: true")]
       public void ValidateAnyW_True()
       {
          // Arrange
@@ -42,8 +42,8 @@ namespace GSoulavy.RuleEngine.Tests.Kernel
          Assert.True(result);
       }
 
-      [Fact(DisplayName = "ValidateAll[without param]: true")]
-      public void ValidateAnyWp_False()
+      [Fact(DisplayName = "ValidateAny[without param]: true")]
+      public void ValidateAnyWp_True()
       {
          // Arrange
          var rules = new List<Rule>

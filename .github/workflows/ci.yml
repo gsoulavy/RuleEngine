@@ -2,24 +2,72 @@ name: .NET
 
 on:
   push:
-    branches: [ master ]
+    branches: [master]
   pull_request:
-    branches: [ master ]
+    branches: [master]
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-
-    runs-on: ubuntu-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      ContinuousIntegrationBuild: 'true'
 
     steps:
-    - uses: actions/checkout@v2
-    - name: Setup .NET
-      uses: actions/setup-dotnet@v1
-      with:
-        dotnet-version: 6.0.x
-    - name: Restore dependencies
-      run: dotnet restore
-    - name: Build
-      run: dotnet build --no-restore
-    - name: Test
-      run: dotnet test --no-build --verbosity normal
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Validate release version
+        if: inputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Expected a release tag such as 1.2.3 or v1.2.3-rc.1"
+            exit 1
+          fi
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "PackageReleaseNotes=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG" >> "$GITHUB_ENV"
+
+      - name: Restore and audit dependencies
+        run: dotnet restore GSoulavy.RuleEngine.sln --warnaserror
+      - name: Build
+        run: dotnet build GSoulavy.RuleEngine.sln -c Release --no-restore --warnaserror ${RELEASE_VERSION:+-p:Version="$RELEASE_VERSION"}
+      - name: Test .NET 10
+        run: dotnet test --solution GSoulavy.RuleEngine.sln -c Release -f net10.0 --no-build --minimum-expected-tests 1
+      - name: Test .NET 11
+        run: dotnet test --solution GSoulavy.RuleEngine.sln -c Release -f net11.0 --no-build --minimum-expected-tests 1
+      - name: Pack the tested library
+        if: runner.os == 'Linux'
+        run: |
+          dotnet pack GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj -c Release --no-build \
+            --output "$RUNNER_TEMP/package" ${RELEASE_VERSION:+-p:Version="$RELEASE_VERSION"}
+      - name: Archive NuGet package
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: RuleEngine
+          path: ${{ runner.temp }}/package/GSoulavy.RuleEngine.*.nupkg
+          if-no-files-found: error

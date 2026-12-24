@@ -1,86 +1,385 @@
-# RuleEngine
-[![.NET](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml) [![Release to Nuget](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml) ![Nuget](https://img.shields.io/nuget/v/GSoulavy.RuleEngine)
+# GSoulavy.RuleEngine 2.0
 
-### Purpose
+[![.NET](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml)
+[![Release to NuGet](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml)
+[![NuGet](https://img.shields.io/nuget/v/GSoulavy.RuleEngine)](https://www.nuget.org/packages/GSoulavy.RuleEngine/)
 
-This simple rule engine is a .NET Standard library 2.0, which uses Microsoft's DLR DynamicExpressionParser in the background. The goal was to make a simple engine which is easy to use and compatible with many projects.
+RuleEngine evaluates expressions against .NET objects and collections. You can ask for a Boolean decision, get a report explaining each rule's outcome, or compile a typed expression for repeated use. The library targets **.NET Standard 2.0** and uses `System.Linq.Dynamic.Core`.
 
-### Use
+[Quick start](#quick-start) · [Choosing a method](#choosing-a-method) · [Rule selection](#rule-selection) · [Reports and diagnostics](#reports-and-diagnostics) · [Managing rules](#managing-rules) · [Caching](#caching) · [Upgrading](#upgrading) · [Development](#development)
 
-#### Instantiating the kernel
+## Quick start
 
-The IKernel interface is implemented with Kerner in order to support Inverson Of Control.
+Install version 2.0.0 from NuGet or reference `GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj` from a local checkout.
 
-```cs
-IKernel ruleEngine = new Kernel();
+```sh
+dotnet add package GSoulavy.RuleEngine --version 2.0.0
 ```
 
-##### Role of the IRule
-The engine is designed to use any object as a rule which implements IRule interface in order to make it easy to use with an ORM.
+A **fact** is the input to a rule. Refer to its properties directly, as in `income >= 30000`. Property names ignore case and the `f.` prefix is optional. A **key** groups rules that should run together. A **registration ID** identifies one rule within a kernel, even when multiple rules have the same key.
+
+Paste this example into `Program.cs` in a modern C# console application. The applicant meets the income requirement but fails the age check.
 
 ```cs
-public interface IRule
+using System;
+using System.Collections.Generic;
+using GSoulavy.RuleEngine;
+
+IRuleEngine engine = new Kernel();
+var applicant = new Applicant("Sam", 17, 42000);
+
+var ageId = engine.RegisterRule(new Rule
 {
-    string Key { get; set; }
-    string Expression { get; set; }
+    Key = "Eligibility",
+    Expression = "age >= 18"
+});
+engine.AddRule(new Rule
+{
+    Key = "Eligibility",
+    Expression = "income >= 30000"
+});
+
+var report = engine.ValidateAllDetailed(applicant, "eligibility");
+Console.WriteLine($"{report.Status} ({report.PassedCount}/{report.MatchedCount} passed)");
+foreach (var item in report.Results)
+    Console.WriteLine($"{item.Status}  {item.Expression}");
+
+public sealed record Applicant(string? Name, int Age, int Income);
+```
+
+Expected output
+
+```text
+Failed (1/2 passed)
+Failed  age >= 18
+Passed  income >= 30000
+```
+
+Each C# example below can be tried independently by inserting it **before the `Applicant` declaration** in this program. Start with the original two rules each time.
+
+## Choosing a method
+
+| What you need | Method | Return value |
+| --- | --- | --- |
+| Test one expression without registering it | `Validate(fact, expression)` | `bool` |
+| Require every matching rule to pass | `ValidateAll(fact, key)` | `bool` |
+| Require at least one matching rule to pass | `ValidateAny(fact, key)` | `bool` |
+| Explain one expression | `ValidateDetailed(fact, expression)` | `ValidationResult` |
+| Inspect all outcomes for an all-or-any decision | `ValidateAllDetailed(fact, key)` or `ValidateAnyDetailed(fact, key)` | `ValidationResult` |
+| Check registered expressions without a fact | `CheckRules<T>(key)` | `ValidationResult` |
+| Calculate a value of a chosen type | `Evaluate<T, TR>(fact, expression)` | `TR` |
+| Obtain a reusable function | `Compile<T, TR>(expression)` | `Func<T, TR>` |
+
+`Kernel` implements both interfaces. Use `IKernel` for the original Boolean methods and `AddRule`, `AddRules`, `RemoveRule(IRule)` and `RemoveRules`. Use `IRuleEngine`, which extends `IKernel`, for the complete API. Both work with dependency injection. Share the same kernel instance when callers need the same registrations and cache.
+
+## Rule selection
+
+- **Rule keys ignore case by default in 2.0.** `Eligibility` and `eligibility` select the same group. Matching uses `StringComparer.OrdinalIgnoreCase`. Keys are never trimmed, so empty and whitespace keys are literal strings.
+- Omit the key or pass `null` to select all enabled rules, including those with no key.
+- Multiple registrations with the same key or expression are separate rules. The engine evaluates matches in registration order.
+- Disabled rules do not participate in decisions. You can still list, inspect, check and remove them.
+- **Both Boolean methods return `false` if nothing matches.** This includes an empty kernel, an unknown key and a group whose rules are all disabled.
+- Direct expressions passed to `Validate`, `ValidateDetailed`, `Evaluate` and `Compile` do not consult or change the registrations.
+
+```cs
+Console.WriteLine(engine.Validate(applicant, "age >= 16"));      // True
+Console.WriteLine(engine.ValidateAll(applicant, "eligibility")); // False
+Console.WriteLine(engine.ValidateAny(applicant, "eligibility")); // True
+Console.WriteLine(engine.ValidateAny(applicant, "ELIGIBILITY")); // True
+Console.WriteLine(engine.ValidateAny(applicant));                // True
+```
+
+### Case sensitivity
+
+| What is compared | Default behavior |
+| --- | --- |
+| Property names | `income`, `Income` and `f.INCOME` all refer to `Applicant.Income`. |
+| Rule keys | Case-insensitive for validation, checks, listing and removal. You can opt into case-sensitive keys per kernel. |
+| String values | `name == "Sam"` and `name == "sam"` give different results for the sample applicant. |
+| Expression text | Exact text identifies cache entries and is used when removing a rule by value. |
+
+To keep version 1 key matching, select `StringComparer.Ordinal` behavior when creating the kernel. The setting is fixed for the lifetime of the kernel and affects only keys.
+
+```cs
+var strict = new Kernel(caseSensitiveRuleKeys: true, expressionCacheCapacity: 512);
+strict.AddRule(new Rule {Key = "Eligibility", Expression = "INCOME >= 30000"});
+
+Console.WriteLine(strict.ValidateAny(applicant, "Eligibility")); // True
+Console.WriteLine(strict.ValidateAny(applicant, "eligibility")); // False
+Console.WriteLine(strict.Validate(applicant, "name == \"Sam\"")); // True
+Console.WriteLine(strict.Validate(applicant, "name == \"sam\"")); // False
+```
+
+Registrations retain their original spelling. In the quick start, `report.Key` is the requested `"eligibility"` and both entries in `report.Results` have `Key` equal to `"Eligibility"`.
+
+### Short-circuiting and errors
+
+`ValidateAll` stops at the first failure. `ValidateAny` stops at the first success. If a rule they reach throws, the exception propagates. A skipped rule is never compiled or executed by that call.
+
+Detailed methods evaluate **every** selected rule. A compilation or evaluation error takes precedence over an ordinary pass or failure, including in `ValidateAnyDetailed`. Use the Boolean methods when you only need a decision and want to skip unnecessary work.
+
+| Outcomes in registration order | `ValidateAll` | `ValidateAny` | `ValidateAllDetailed` status | `ValidateAnyDetailed` status |
+| --- | --- | --- | --- | --- |
+| No matches | `false` | `false` | `NoMatchingRules` | `NoMatchingRules` |
+| Pass, pass | `true` | `true` | `Passed` | `Passed` |
+| Pass, fail | `false` | `true` | `Failed` | `Passed` |
+| Fail, fail | `false` | `false` | `Failed` | `Failed` |
+| Pass, error | Throws | `true` | `Error` | `Error` |
+| Fail, error | `false` | Throws | `Error` | `Error` |
+| Error, pass | Throws | Throws | `Error` | `Error` |
+
+## Expressions and result types
+
+Write expressions in Dynamic LINQ syntax. Prefer direct property access for ordinary rules. Existing expressions such as `f.Income >= 30000` still work, and you can mix both forms. Use `f` for the fact itself, such as a number, a nullable input or a collection. Inside a nested predicate, use the lambda parameter to make the current element explicit.
+
+The engine binds the fact to the declared generic type `T`. If a variable is typed as `object` or an interface, members found only on the concrete type may be unavailable. Supply the intended type when necessary.
+
+```cs
+bool eligible = engine.Validate(applicant,
+    "age >= 18 && (income >= 30000 || name == \"Sam\")"); // false
+long age = engine.Evaluate<Applicant, long>(applicant, "Age"); // 17
+string? name = engine.Evaluate<Applicant, string?>(applicant, "Name"); // "Sam"
+
+IEnumerable<Applicant> group = new[] {applicant, applicant with {Age = 21}};
+bool hasAdult = engine.Validate(group, "f.Any(p => p.Age >= 18)"); // true
+```
+
+`Validate` requires a Boolean result. `Evaluate<T, TR>` and `Compile<T, TR>` ask the parser for the requested result type and support compatible conversions, such as `int` to `long`. A collection expression can enumerate its input. Consider materializing a sequence that multiple rules will read.
+
+### Nulls and missing data
+
+Use nullable type arguments for nullable facts or results. Rules control how missing values are handled. Guard nullable members before dereferencing them.
+
+```cs
+var unnamed = applicant with {Name = null};
+bool hasName = engine.Validate(unnamed, "name != null && name.Length > 0"); // false
+bool absent = engine.Validate<Applicant?>(null, "f == null");               // true
+string? missingName = engine.Evaluate<Applicant, string?>(unnamed, "name"); // null
+```
+
+### Trust and expression restrictions
+
+**Only execute rules from trusted authors.** Expressions run inside your process and can access the data and property getters exposed by a fact. Keep user input in fact properties instead of interpolating it into expression strings.
+
+The kernel disables the `new` keyword, casts using quoted type names, and calls to `Equals` and `ToString` on `System.Object`. Type-specific methods such as `string.Equals` remain available. These restrictions do not provide a sandbox. Prefer side-effect-free properties and expressions, especially when using detailed validation.
+
+## Reports and diagnostics
+
+`ValidationResult` is a read-only report. `IsValid` is true only for `Passed`. `Failed` means a condition was false, `Error` means a rule could not be checked or run, and `NoMatchingRules` means the selection was empty.
+
+| Report member | Meaning |
+| --- | --- |
+| `Mode` | `Single`, `All`, `Any` or `Check` |
+| `Key` | The requested key, or `null` for an unfiltered or direct call |
+| `Status`, `IsValid`, `HasErrors` | Overall outcome, success flag and presence of rule errors |
+| `MatchedCount` | Number of entries in `Results` |
+| `PassedCount`, `FailedCount`, `ErrorCount` | Separate counts that add up to `MatchedCount` |
+| `Elapsed` | Elapsed time as a `TimeSpan`, including cache lookups and any compilation |
+| `Results` | Ordered, read-only list of `RuleResult` entries |
+
+Each `RuleResult` has `RuleId`, `Key`, `Expression`, `Status`, `IsValid`, `Elapsed`, `CacheHit` and an optional `Error`. For a direct expression, `RuleId` and `Key` are null. You can use a registered result's ID to locate the rule that failed, even if several rules share a key.
+
+### Diagnosing a rule
+
+```cs
+var syntax = engine.ValidateDetailed(applicant, "age >");
+var runtime = engine.ValidateDetailed(0, "10 / f > 1");
+
+foreach (var outcome in new[] {syntax, runtime})
+{
+    var result = outcome.Results[0];
+    if (result.Error is { } error)
+    {
+        Console.WriteLine($"{error.Stage}  {error.ExceptionType}");
+        Console.WriteLine(error.Message);
+        if (error.Position is int position)
+            Console.WriteLine($"Parser position {position}");
+    }
 }
 ```
+
+The first expression produces a `Compilation` error. The second compiles successfully and produces an `Evaluation` error when the divisor is zero. `RuleError.Position` is the parser's character position when available. A false predicate has no `RuleError`.
+
+Reports do not retain the fact or exception object. Expression text and exception messages can still contain sensitive information. Review these fields before sending a report to logs or clients.
+
+### Checking rules before running them
+
+`CheckRules<T>(key)` compiles each matching registration as a Boolean predicate, **including disabled rules**, without invoking the predicate. A `Passed` check means the rule compiled. Even the expression `false` passes this check. Runtime problems such as division by zero require a fact to detect.
+
 ```cs
-//...
-void AddRule(IRule rule);
-//...
+var check = engine.CheckRules<Applicant>("eligibility");
+Console.WriteLine(check.Mode);        // Check
+Console.WriteLine(check.PassedCount); // 2
+Console.WriteLine(check.IsValid);     // True
 ```
 
+Successful checks populate the same cache used for validation. Specify the same fact type you plan to evaluate. Checking an empty selection returns `NoMatchingRules`.
 
-##### Simple Validation
-String expressions can be simply against the object passed to the engine.<br/>
-Creating a fact:
+### Exceptions and argument validation
+
+| Situation | Behavior |
+| --- | --- |
+| Null rule object, collection, replacement or direct expression | `ArgumentNullException` |
+| Null element in a rule batch, missing registration expression, or empty or whitespace-only expression | `ArgumentException` |
+| Non-positive cache capacity | `ArgumentOutOfRangeException` |
+| Malformed expression, missing member, restricted syntax or incompatible result | The parser usually throws `ParseException`. Detailed methods record a compilation error. |
+| Exception while evaluating a fact | Boolean and typed methods propagate it directly. Detailed methods record an evaluation error. |
+| Cancellation | `OperationCanceledException` propagates, including from detailed calls. |
+
+Argument checks run before reporting. Detailed methods also let critical failures such as `OutOfMemoryException` propagate. Registration checks the rule's shape. It cannot check member names or result types until a fact type is known.
+
+## Managing rules
+
+You can use `Rule` or an existing model that implements `IRule`. The interface requires a read/write `string? Key` and a read/write `string Expression`. This also works for entities loaded through an ORM.
+
+The kernel copies the key and expression when a rule is registered. Editing the source object later leaves the registered values unchanged. Registrations and their IDs live in memory for that kernel.
+
+| Operation | Behavior |
+| --- | --- |
+| `AddRule(rule)`, `AddRules(rules)` | Append enabled registrations, preserving duplicates and input order. |
+| `RegisterRule(rule)` | Add one enabled rule and return its new `Guid`. |
+| `RuleCount` | Count all registrations, including disabled ones. |
+| `GetRules(key)` | Return a read-only snapshot of matching `RuleInfo` objects. Omit the key to list all rules, including disabled ones. |
+| `UpdateRule(id, replacement)` | Copy a new key and expression while retaining the ID, position and enabled state. |
+| `SetRuleEnabled(id, enabled)` | Include or exclude one registration from validation without deleting it. |
+| `RemoveRule(id)` | Remove exactly the identified registration. |
+| `RemoveRule(rule)`, `RemoveRules(rules)` | Remove one registration per supplied rule. Prefer the original instance, then compare keys using the kernel's setting and expressions using exact text. A null source key only matches an unkeyed rule in this fallback. |
+| `RemoveRulesByKey(key)` | Remove every matching registration, including disabled ones, and return the number removed. By default this includes all case variants. A null key throws `ArgumentNullException`. |
+| `ReplaceRules(rules)` | Replace the entire set in one operation. All replacements start enabled and receive fresh IDs. An empty batch clears the set. |
+| `ClearRules()` | Remove all registrations and return the number removed. |
+
+Each `RuleInfo` exposes `Id`, `Key`, `Expression` and `IsEnabled`. Old snapshots and completed reports keep their original values. The three ID-based changes return `true` when the ID exists and `false` when it is unknown or has already been removed.
+
+### Edit one registration
+
 ```cs
-var fact = new Person {Age = 37, Income = 45000, NumberOfChildren = 3};
+var before = engine.GetRules("eligibility");
+engine.UpdateRule(ageId, new Rule {Key = "Eligibility", Expression = "age >= 16"});
+Console.WriteLine(before[0].Expression);                         // age >= 18
+Console.WriteLine(engine.ValidateAll(applicant, "eligibility")); // True
+
+engine.SetRuleEnabled(ageId, false);
+Console.WriteLine(engine.RuleCount);                             // 2
+Console.WriteLine(engine.ValidateAllDetailed(applicant).MatchedCount); // 1
+engine.SetRuleEnabled(ageId, true);
+
+Console.WriteLine(engine.RemoveRule(ageId));               // True
+Console.WriteLine(engine.RemoveRule(ageId));               // False
+Console.WriteLine(engine.RemoveRulesByKey("eligibility")); // 1
 ```
 
-Validating the fact:
-```cs
-var result = ruleEngine.Validate(fact, "(f.Age > 3 && f.Income > 100000) || f.NumberOfChildren > 5");
-// result = false
-```
+Disabling a rule removes it from the decision. This can change the answer for both `All` and `Any`. Use `UpdateRule` for an in-place edit that should take effect without a gap.
 
-##### Validate All
-More than one expreession can be added to the engine
+### Check and replace a complete rule set
+
+A batch that fails enumeration or registration leaves the current set intact. A syntactically invalid but nonblank expression can still be registered. When loading rules from storage, check a stable copy on a separate kernel before replacing live registrations.
+
 ```cs
-var rules = new List<Rule>
+var candidates = new[]
 {
-    new Rule {Key = "1", Expression = "(f.Age > 3 && f.Income < 50000) || f.NumberOfChildren > 2"},
-    new Rule {Key = "2", Expression = "(f.Age > 3 && f.Income > 100000) || f.NumberOfChildren > 5"}
+    new Rule {Key = "Eligibility", Expression = "age >= 16"},
+    new Rule {Key = "Eligibility", Expression = "income >= 35000"}
 };
 
-ruleEngine.AddRules(rules);
+var staging = new Kernel();
+staging.AddRules(candidates);
+var review = staging.CheckRules<Applicant>();
+if (review.IsValid)
+    engine.ReplaceRules(candidates);
 
-// Validate against all rules when no key passed
-var result = ruleEngine.ValidateAll(f);
-// result = false
-
-// Only validate against rules with the matching key
-var result = ruleEngine.ValidateAll(f, "1");
-// result = true
+Console.WriteLine(engine.ValidateAll(applicant, "eligibility")); // True
 ```
 
-##### Validate Any
-The calls are the same as the case of validate all, however it returns true if any case is true.
+Keep the candidate objects unchanged between checking and replacement. Use the same key matching setting on both kernels. For groups that use different fact types, check each key with the appropriate type. The staging kernel has its own cache and IDs. Use `ClearRules()` explicitly if an empty input is intended to remove all live rules.
+
+### Concurrency
+
+You can share a kernel across threads. Each validation, check or listing reads one snapshot. An update during a call affects future calls. The current call finishes against its original registrations.
+
+Writers publish complete snapshots. `AddRules`, `RemoveRules` and `ReplaceRules` each take effect as a unit. Two separate operations can be observed separately. A full replacement supersedes edits published before it. Prefer batches for large updates because changing registrations copies the rule list.
+
+The kernel executes predicates outside the registration lock. Synchronize your own changes to shared facts, rule source objects or input collections. A snapshot protects the registered definitions and does not copy your facts.
+
+## Caching
+
+Each kernel holds up to **256 compiled delegates** by default. Choose a different positive capacity when constructing it. An entry is identified by the exact expression text, fact type `T` and result type `TR`. Two rule keys can share a delegate. Differences in whitespace, casing or the optional prefix produce separate entries. For example, `age >= 18` and `f.Age >= 18` compile separately.
+
+For a loop over many facts, call `Compile` once and invoke the returned function to skip repeated lookups.
+
 ```cs
-var rules = new List<Rule>
-{
-    new Rule {Key = "1", Expression = "(f.Age > 3 && f.Income < 50000) || f.NumberOfChildren > 2"},
-    new Rule {Key = "2", Expression = "(f.Age > 3 && f.Income > 100000) || f.NumberOfChildren > 5"}
-};
+var cached = new Kernel(expressionCacheCapacity: 512);
+Func<Applicant, bool> isAdult = cached.Compile<Applicant, bool>("age >= 18");
+Console.WriteLine(isAdult(applicant));                  // False
+Console.WriteLine(isAdult(applicant with {Age = 21})); // True
+Console.WriteLine(cached.Validate(applicant, "age >= 18"));   // False
 
-ruleEngine.AddRules(rules);
-
-// Validate against all rules when no key passed
-var result = ruleEngine.ValidateAny(f);
-// result = true
-
-// Only validate against rules with the matching key
-var result = ruleEngine.ValidateAny(f, "1");
-// result = true
+var stats = cached.GetCacheStatistics();
+Console.WriteLine($"{stats.Count} cached, {stats.Hits} hit, {stats.Misses} miss");
+// 1 cached, 1 hit, 1 miss
 ```
+
+The cache holds delegates only. Each invocation reads its current fact. Removing, updating or clearing registrations does not flush the cache. When capacity is reached, the next successful compilation evicts the least recently used entry. A delegate you already hold remains usable after eviction.
+
+### Reading cache statistics
+
+`GetCacheStatistics()` returns a read-only snapshot for the lifetime of one kernel.
+
+| Member | Meaning |
+| --- | --- |
+| `Capacity`, `Count` | Configured limit and current number of successfully compiled entries |
+| `PendingCount` | Entries waiting for compilation to finish |
+| `Hits` | Lookups that found a compiled delegate or shared an existing pending compilation |
+| `Misses` | Lookups that started a new compilation, including unsuccessful attempts |
+| `CompilationFailures` | Failed compilations. These are retried on the next lookup. |
+| `Evictions` | Compiled entries removed to make room for other successful compilations |
+
+Calling an already obtained delegate directly does not perform a cache lookup. Runtime exceptions do not evict the delegate or increase `CompilationFailures`.
+
+## Upgrading
+
+Before upgrading from 1.x to 2.0, check how your application groups rules and handles errors.
+
+- **Review keys that differ only by case.** In 2.0, a lookup or removal for `sales` also matches `Sales` by default. If those groups must remain separate, construct the kernel with `new Kernel(caseSensitiveRuleKeys: true)` before loading the rules.
+- **Existing expressions need no rewrite.** Keep stored `f.` prefixes or use direct property names in new rules. Avoid global replacements that could change string literals or references inside nested predicates.
+- **Empty groups fail validation.** Earlier versions could return `true` from `ValidateAll` when no rules matched. Use `NoMatchingRules` to distinguish this case from an ordinary failure.
+- **Exceptions propagate directly.** Code that previously caught `TargetInvocationException` around evaluation should handle the underlying exception or use a detailed report.
+- **Expression restrictions apply on compilation.** Run `CheckRules<T>` on stored expressions and review any errors before deploying them.
+- **Nullable annotations describe the contract.** Keys may be null. Expressions must contain text. Custom implementations of `IKernel` can retain their existing methods.
+- **Detailed validation can execute more rules.** Keep using Boolean validation when you rely on early exit, especially if fact getters can throw or have side effects.
+
+## Development
+
+The library still targets `netstandard2.0`. The tests use xUnit v3 with Microsoft.Testing.Platform. Run these commands from the repository root.
+
+```sh
+dotnet restore GSoulavy.RuleEngine.sln
+dotnet build GSoulavy.RuleEngine.sln -c Release --no-restore --warnaserror
+dotnet test --solution GSoulavy.RuleEngine.sln -c Release --no-build
+dotnet pack GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj -c Release --no-build
+```
+
+The .NET 10 SDK builds and runs the `net10.0` tests. With the .NET 11 SDK, install both runtimes to run the full suite, or add `-f net10.0` or `-f net11.0` to the test command to select one runtime.
+
+### CI and releases
+
+Pushes and pull requests targeting `master` run the build and tests on Windows and Linux. CI audits direct and transitive packages, treats warnings as errors, tests .NET 10 and 11, and archives a NuGet package from the Linux build.
+
+Publishing a GitHub release runs the same checks. The release workflow accepts a three-part version with an optional `v` prefix and prerelease suffix, such as `2.0.0` or `v2.0.0-rc.1`. A local `dotnet pack` only creates a package.
+
+After verification, the publish job downloads the tested package and uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). Only this job has `id-token: write`. The [NuGet login action](https://github.com/NuGet/login) exchanges a GitHub Actions OIDC token for a short-lived API key immediately before the push. The workflow does not read a stored `NUGET_API_KEY` secret.
+
+The [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedpublishing) for this repository is named `rule-engine-release`. If you rename the repository or workflow, update the policy to match.
+
+| Setting | Value |
+| --- | --- |
+| NuGet owner and login | `gsoulavy` |
+| GitHub repository owner | `gsoulavy` |
+| Repository | `RuleEngine` |
+| Workflow file | `release.yml` |
+| GitHub environment | Leave blank |
+| Scope | Push only new package versions |
+| Glob Patterns and Packages | `GSoulavy.RuleEngine` |
+
+## License
+
+[MIT](https://github.com/gsoulavy/RuleEngine/blob/master/LICENSE)

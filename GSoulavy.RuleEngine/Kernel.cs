@@ -1,38 +1,32 @@
-﻿using System.Collections.Generic;
-using System.Linq;
-using System.Linq.Dynamic.Core;
-using System.Linq.Expressions;
+﻿using System;
 
 namespace GSoulavy.RuleEngine
 {
-   public class Kernel : IKernel
+   public partial class Kernel : IRuleEngine
    {
-      private readonly List<(string Key, string Value)> _rules;
+      private const int DefaultExpressionCacheCapacity = 256;
+      private readonly CompiledExpressionCache _expressions;
+      private readonly StringComparer _keyComparer;
 
-      public Kernel()
+      /// <summary>Creates a kernel with case-insensitive rule keys and a 256-entry cache.</summary>
+      public Kernel() : this(caseSensitiveRuleKeys: false)
       {
-         _rules = new List<(string Key, string Value)>();
       }
 
-      public void AddRule(IRule rule)
+      /// <summary>Creates a kernel with case-insensitive rule keys and the specified cache capacity.</summary>
+      public Kernel(int expressionCacheCapacity) : this(false, expressionCacheCapacity)
       {
-         _rules.Add((rule.Key, rule.Expression));
       }
 
-      public void AddRules(IEnumerable<IRule> rules)
+      /// <param name="caseSensitiveRuleKeys">Use ordinal, case-sensitive key matching as in version 1.</param>
+      /// <param name="expressionCacheCapacity">Maximum number of cached delegates. Must be positive.</param>
+      public Kernel(bool caseSensitiveRuleKeys, int expressionCacheCapacity = DefaultExpressionCacheCapacity)
       {
-         _rules.AddRange(rules.Select(r => (r.Key, r.Expression)));
-      }
+         if (expressionCacheCapacity <= 0)
+            throw new ArgumentOutOfRangeException(nameof(expressionCacheCapacity));
 
-      public void RemoveRule(IRule rule)
-      {
-         _rules.Remove((rule.Key, rule.Expression));
-      }
-
-      public void RemoveRules(IEnumerable<IRule> rules)
-      {
-         foreach (var rule in rules)
-            _rules.Remove((rule.Key, rule.Expression));
+         _keyComparer = caseSensitiveRuleKeys ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+         _expressions = new CompiledExpressionCache(expressionCacheCapacity);
       }
 
       public bool Validate<T>(T fact, string rule)
@@ -40,25 +34,54 @@ namespace GSoulavy.RuleEngine
          return Evaluate<T, bool>(fact, rule);
       }
 
-      public bool ValidateAll<T>(T fact, string key = null)
+      public bool ValidateAll<T>(T fact, string? key = null)
       {
-         return key != null
-            ? _rules.Where(r => r.Key.Equals(key)).Select(r => r.Value).All(rule => Validate(fact, rule))
-            : _rules.Select(r => r.Value).All(rule => Validate(fact, rule));
+         var matched = false;
+         foreach (var rule in _rules)
+         {
+            if (!rule.IsEnabled || !MatchesKey(rule, key))
+               continue;
+
+            matched = true;
+            if (!Validate(fact, rule.Expression))
+               return false;
+         }
+
+         return matched;
       }
 
-      public bool ValidateAny<T>(T fact, string key = null)
+      public bool ValidateAny<T>(T fact, string? key = null)
       {
-         return key != null
-            ? _rules.Where(r => r.Key.Equals(key)).Select(r => r.Value).Any(rule => Validate(fact, rule))
-            : _rules.Select(r => r.Value).Any(rule => Validate(fact, rule));
+         foreach (var rule in _rules)
+         {
+            if (rule.IsEnabled && MatchesKey(rule, key) && Validate(fact, rule.Expression))
+               return true;
+         }
+
+         return false;
       }
 
       public TR Evaluate<T, TR>(T fact, string rule)
       {
-         var parameter = Expression.Parameter(typeof(T), "f");
-         var lambdaExpression = DynamicExpressionParser.ParseLambda(new[] {parameter}, null, rule);
-         return (TR) lambdaExpression.Compile().DynamicInvoke(fact);
+         var evaluate = Compile<T, TR>(rule);
+         return evaluate(fact);
+      }
+
+      /// <summary>Gets a reusable delegate for the expression, fact type and result type.</summary>
+      public Func<T, TR> Compile<T, TR>(string rule)
+      {
+         CheckExpression(rule);
+         return _expressions.GetOrCompile<T, TR>(rule, out _);
+      }
+
+      public CacheStatistics GetCacheStatistics() => _expressions.GetStatistics();
+
+      private static void CheckExpression(string rule)
+      {
+         if (rule == null)
+            throw new ArgumentNullException(nameof(rule));
+         if (string.IsNullOrWhiteSpace(rule))
+            throw new ArgumentException("An expression is required.", nameof(rule));
       }
    }
 }
