@@ -3,7 +3,7 @@ using System.Collections.Generic;
 
 namespace GSoulavy.RuleEngine
 {
-   public partial class Kernel : IRuleGroupEngine
+   public partial class Kernel
    {
       private enum Vote { Skipped, Advisory, Pass, Fail, Error }
 
@@ -66,8 +66,10 @@ namespace GSoulavy.RuleEngine
          var failures = 0;
          var advisory = false;
          var error = false;
+         var remaining = group.Children.Count;
          foreach (var child in group.Children)
          {
+            remaining--;
             var vote = Visit(child, fact, parameters, check, children);
             switch (vote)
             {
@@ -78,12 +80,17 @@ namespace GSoulavy.RuleEngine
             }
             if (results == null)
             {
-               if (group.Operator == RuleOperator.All && failures > 0 ||
-                   group.Operator == RuleOperator.AtLeast && failures > group.Children.Count - group.Minimum)
+               if (group.Operator == RuleOperator.All && failures > 0)
                   return Vote.Fail;
-               if (group.Operator == RuleOperator.Any && passes > 0 ||
-                   group.Operator == RuleOperator.AtLeast && passes >= group.Minimum)
+               if (group.Operator == RuleOperator.Any && passes > 0)
                   return Vote.Pass;
+               if (group.Operator == RuleOperator.AtLeast && passes + failures > 0)
+               {
+                  if (passes >= group.Minimum)
+                     return Vote.Pass;
+                  if (passes + remaining < group.Minimum)
+                     return Vote.Fail;
+               }
             }
          }
 

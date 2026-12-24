@@ -2,7 +2,7 @@
 
 namespace GSoulavy.RuleEngine
 {
-   public partial class Kernel : IParameterizedRuleEngine
+   public partial class Kernel : IRuleGroupEngine
    {
       private const int DefaultExpressionCacheCapacity = 256;
       private readonly CompiledExpressionCache _expressions;

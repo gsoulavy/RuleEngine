@@ -71,6 +71,15 @@ namespace GSoulavy.RuleEngine.Json
          };
       }
 
+      /// <summary>Snapshot a named, versioned document for simulation or checked activation.</summary>
+      public RuleSetVersion<T> ToVersion<T>(IRuleGroupEngine? engine = null)
+      {
+         Validate();
+         if (string.IsNullOrWhiteSpace(Name) || string.IsNullOrWhiteSpace(Version))
+            throw new JsonException("Supply both name and version to create a rule set revision.");
+         return new RuleSetVersion<T>(Name!, Version!, new RuleSet<T>(RuleGroup.FromRules(Rules), engine));
+      }
+
       /// <summary>Validate the document structure and serialize it using the versioned JSON format.</summary>
       public string ToJson()
       {

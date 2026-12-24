@@ -1,4 +1,4 @@
-# GSoulavy.RuleEngine 3.4
+# GSoulavy.RuleEngine 3.5
 
 [![.NET](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml)
 [![Release to NuGet](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml)
@@ -8,6 +8,7 @@ RuleEngine evaluates expressions against .NET objects and collections. You can a
 
 ### What's new
 
+- **3.5** · [Simulation and version history](#simulation-and-version-history) compare decisions before activation and support rollback.
 - **3.4** · [Dependency injection and ASP.NET Core](#dependency-injection-and-aspnet-core) provide shared services and Minimal API validation.
 - **3.3** · [Fluent definitions](#fluent-definitions) combine typed predicates and expressions.
 - **3.2** · [Nested groups](#nested-groups) combine conditions with `All`, `Any`, `Not` and `AtLeast`.
@@ -20,13 +21,13 @@ RuleEngine evaluates expressions against .NET objects and collections. You can a
 Choose one package. For rules defined in code, use the core package or reference `GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj` from a local checkout.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine --version 3.4.0
+dotnet add package GSoulavy.RuleEngine --version 3.5.0
 ```
 
 For JSON configuration, use the following package or reference `GSoulavy.RuleEngine.Json/GSoulavy.RuleEngine.Json.csproj`. NuGet brings in both the core and `System.Text.Json`.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine.Json --version 3.4.0
+dotnet add package GSoulavy.RuleEngine.Json --version 3.5.0
 ```
 
 A **fact** is the input to a rule. Refer to its properties directly, as in `income >= 30000`. Property names ignore case and the `f.` prefix is optional. A **key** groups rules that should run together. A **registration ID** identifies one rule within a kernel, even when multiple rules have the same key.
@@ -477,7 +478,7 @@ Add `using Microsoft.Extensions.DependencyInjection;` to a host that has a servi
 In a .NET 10 or later web project, install the web integration.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine.AspNetCore --version 3.4.0
+dotnet add package GSoulavy.RuleEngine.AspNetCore --version 3.5.0
 ```
 
 Use this standalone `Program.cs` with the Web SDK and implicit usings enabled.
@@ -513,6 +514,64 @@ public sealed record Applicant(string? Name, int Age, int Income);
 - `WithRuleSetValidation<T>` checks the singleton `RuleSet<T>`. Both filters accept an optional parameter factory receiving the current `HttpContext`. The handler must have exactly one argument declared as `T`.
 - Successful validation continues to the next filter or handler. A business failure returns HTTP 400 validation problem details. For example, posting `{"name":"Sam","age":17,"income":42000}` gives an `errors.AGE` entry. Duplicate codes retain all messages. Missing codes and composite failures use `$` as a fallback. Only direct required failures of a root `All` expose messages from a typed set. Review all public codes and messages for suitability.
 - Advisory failures alone allow the request through. Missing active rules or a technical rule error returns HTTP 500 with a generic title. These responses omit expressions, exceptions and internal diagnostics.
+
+## Simulation and version history
+
+Version 3.5 lets you evaluate a proposed revision on representative inputs before you activate it. You can start with a fluent definition, a snapshot of registered rules, or a named JSON document.
+
+```cs
+var current = new RuleSetVersion<Applicant>("Eligibility", "v1",
+    RuleSet.For<Applicant>().Rule("INCOME").When(a => a.Income >= 30000).Build());
+var proposed = new RuleSetVersion<Applicant>("Eligibility", "v2",
+    RuleSet.For<Applicant>().Rule("INCOME").When("Income >= @Limit")
+        .WithMessage("Below the proposed minimum.").Build());
+var samples = new[]
+{
+    new Applicant("Alex", 30, 29000),
+    new Applicant("Lee", 29, 32000),
+    new Applicant("Mina", 31, 37000)
+};
+var limits = new { Limit = 35000 };
+var history = new RuleSetHistory<Applicant>("Eligibility");
+history.TryPublish(current, out var initialCheck);
+
+var trial = proposed.Simulate(samples, limits);
+var impact = current.Compare(proposed, samples, proposedParameters: limits);
+Console.WriteLine(trial.PassedCount);          // 1
+Console.WriteLine(impact.Current.PassedCount); // 2
+Console.WriteLine(impact.NewlyFailedCount);    // 1
+foreach (var change in impact.Changes)
+    Console.WriteLine($"{change.Index}  {change.Current.Status} -> {change.Proposed.Status}");
+
+// Approval is an application decision. Here we demonstrate activation and rollback.
+if (history.TryPublish(proposed, out var checkedProposal, limits))
+{
+    var active = history.Active!;
+    Console.WriteLine(active.Rules.Validate(samples[1], limits)); // False
+    history.TryActivate("v1", out var rollbackCheck);
+    Console.WriteLine(history.Active!.Rules.Validate(samples[1])); // True
+}
+```
+
+### Reading an impact report
+
+In this example only Lee changes from passed to failed. `Simulate` runs one revision. `Compare` enumerates the inputs once and runs the current and proposed definitions on each fact in that order. Supply `parameters` for both sides or override the proposed values with `proposedParameters`. Both methods accept a cancellation token.
+
+| Result | Meaning |
+| --- | --- |
+| `Current`, `Proposed` | Each simulation records its name, revision label, ordered detailed results, total, passed, failed, error and no-match counts. |
+| `PassRate`, `PassRateDelta` | Passed divided by **all** inputs, or zero for an empty sample. Delta is proposed minus current. Multiply by 100 for percentage points. |
+| `Changes` | Every changed overall status, including technical errors or missing matches. Each entry includes the zero-based input index and both result trees. |
+| `NewlyPassedCount`, `NewlyFailedCount` | Failed to passed and passed to failed respectively. `ChangedDecisionCount` sums these two counts. Errors and missing matches are excluded. |
+
+Simulation runs real predicates and fact getters. Use side-effect-free definitions and stable inputs. It can warm a shared cache but does not publish rules. The reports retain detailed result trees for each input, so process large samples in batches. Compare individual leaves in `Results` to see changes that leave the overall status unchanged.
+
+### Recording and restoring a revision
+
+- `RuleSetVersion<Applicant>.FromEngine(groupEngine, name, version, key)` freezes a nonempty registration snapshot as an `All` group. Omit the key to include every key. `JsonRuleSet.Parse(json).ToVersion<Applicant>()` also snapshots an `All` group and requires both `name` and `version`. Editing the JSON document afterwards leaves that version unchanged.
+- A history is an in-memory collection for one name. `Active` starts null. `TryPublish` checks all conditions, stores a successful revision and switches the active reference atomically. `TryActivate` rechecks a stored version before switching back. A failed check returns false with diagnostics and leaves the active revision and history unchanged. Supply runtime parameter values again when evaluating.
+- Names and labels use exact ordinal matching. A name mismatch throws `ArgumentException`. Publishing an existing label throws `InvalidOperationException`. Looking up or activating an unknown label throws `KeyNotFoundException`. `GetVersions()` returns a snapshot in publication order. Rollback keeps later versions available.
+- Read `Active` once per operation to keep a consistent revision. Switching a history affects its readers only. It leaves kernel registrations and previously resolved DI rule sets unchanged. The history retains every published revision for its lifetime. Persist trusted JSON documents in your own storage for cross-process use.
 
 ## JSON rule configuration
 
@@ -703,6 +762,10 @@ The cache holds delegates only. Each invocation reads its current fact. Removing
 Calling an already obtained delegate directly does not perform a cache lookup. Runtime exceptions do not evict the delegate or increase `CompilationFailures`.
 
 ## Upgrading
+
+### From 3.1 through 3.5
+
+The existing registration APIs and JSON schema version 1 remain compatible. The newer APIs are additive. Use `Kernel` or `IRuleGroupEngine` for group methods. Use `RuleSet<T>` for reusable typed definitions. Align direct package references with the version of the optional integrations you install.
 
 ### From 3.0 to 3.1
 

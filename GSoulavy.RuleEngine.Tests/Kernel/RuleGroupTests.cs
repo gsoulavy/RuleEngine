@@ -48,6 +48,16 @@ namespace GSoulavy.RuleEngine.Tests.Kernel
       }
 
       [Fact]
+      public void UnreachableThresholdSkipsRemainingPredicatesAfterAnAbstention()
+      {
+         var group = RuleGroup.AtLeast(2,
+            new RuleCondition(new JsonRule {IsEnabled = false, Expression = "true"}),
+            Rule.When("false"), Rule.When("1 / f > 0"));
+         Assert.False(_engine.ValidateGroup(0, group));
+         Assert.Equal(ValidationStatus.Error, _engine.ValidateGroupDetailed(0, group).Status);
+      }
+
+      [Fact]
       public void DisabledAndAdvisoryRulesDoNotCastVotes()
       {
          var disabled = new RuleCondition(new JsonRule {Expression = "invalid >", IsEnabled = false});
