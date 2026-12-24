@@ -16,7 +16,7 @@
     <RepositoryType>git</RepositoryType>
     <PackageTags>Rules Engine dotnet standard dynamic linq expression</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>3.2.0</Version>
+    <Version>3.3.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

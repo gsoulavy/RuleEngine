@@ -41,10 +41,12 @@ namespace GSoulavy.RuleEngine
             {
                bool passed;
                if (results == null)
-                  passed = _expressions.GetOrCompile<T, bool>(rule.Expression, parameters, out _).Invoke(fact);
+                  passed = condition.GetPredicate<T>() is Func<T, bool> predicate
+                     ? predicate(fact)
+                     : _expressions.GetOrCompile<T, bool>(rule.Expression, parameters, out _).Invoke(fact);
                else
                {
-                  result = InspectRule(fact, rule.Expression, rule, check, parameters);
+                  result = InspectRule(fact, rule.Expression, rule, check, parameters, condition);
                   passed = result.IsValid;
                }
 

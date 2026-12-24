@@ -54,7 +54,7 @@ namespace GSoulavy.RuleEngine
       }
 
       private RuleResult InspectRule<T>(T fact, string expression, RuleInfo? rule, bool checkOnly,
-         RuleParameters parameters)
+         RuleParameters parameters, RuleCondition? condition = null)
       {
          var timer = Stopwatch.StartNew();
          var stage = RuleErrorStage.Compilation;
@@ -63,9 +63,18 @@ namespace GSoulavy.RuleEngine
          RuleError? error = null;
          try
          {
-            var predicate = _expressions.GetOrCompile<T, bool>(expression, parameters, out cacheHit);
-            stage = RuleErrorStage.Evaluation;
-            passed = checkOnly || predicate.Invoke(fact);
+            var typed = condition?.GetPredicate<T>();
+            if (typed != null)
+            {
+               stage = RuleErrorStage.Evaluation;
+               passed = checkOnly || typed(fact);
+            }
+            else
+            {
+               var predicate = _expressions.GetOrCompile<T, bool>(expression, parameters, out cacheHit);
+               stage = RuleErrorStage.Evaluation;
+               passed = checkOnly || predicate.Invoke(fact);
+            }
          }
          catch (Exception ex) when (IsReportable(ex))
          {

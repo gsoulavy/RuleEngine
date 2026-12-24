@@ -1,4 +1,4 @@
-# GSoulavy.RuleEngine 3.2
+# GSoulavy.RuleEngine 3.3
 
 [![.NET](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml)
 [![Release to NuGet](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml)
@@ -8,6 +8,7 @@ RuleEngine evaluates expressions against .NET objects and collections. You can a
 
 ### What's new
 
+- **3.3** · [Fluent definitions](#fluent-definitions) combine typed predicates and expressions.
 - **3.2** · [Nested groups](#nested-groups) combine conditions with `All`, `Any`, `Not` and `AtLeast`.
 - **3.1** · [GSoulavy.RuleEngine.Json](#json-rule-configuration) adds versioned JSON documents, snapshot export and checked reloading.
 
@@ -18,13 +19,13 @@ RuleEngine evaluates expressions against .NET objects and collections. You can a
 Choose one package. For rules defined in code, use the core package or reference `GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj` from a local checkout.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine --version 3.2.0
+dotnet add package GSoulavy.RuleEngine --version 3.3.0
 ```
 
 For JSON configuration, use the following package or reference `GSoulavy.RuleEngine.Json/GSoulavy.RuleEngine.Json.csproj`. NuGet brings in both the core and `System.Text.Json`.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine.Json --version 3.2.0
+dotnet add package GSoulavy.RuleEngine.Json --version 3.3.0
 ```
 
 A **fact** is the input to a rule. Refer to its properties directly, as in `income >= 30000`. Property names ignore case and the `f.` prefix is optional. A **key** groups rules that should run together. A **registration ID** identifies one rule within a kernel, even when multiple rules have the same key.
@@ -429,6 +430,31 @@ Console.WriteLine(groups.ValidateGroup(applicant, evidence)); // True
 - `ValidateGroup` short-circuits and propagates exceptions it encounters. `ValidateGroupDetailed` visits every enabled leaf. A technical error in any visited branch takes precedence over the logical decision. Inspect `Children` for the tree or `Results` for the evaluated leaves in order. A false leaf can be part of a passing `Any` or `Not` branch.
 - `CheckGroup<T>` checks every leaf, including disabled ones, without running predicates. A successful check confirms compilation only.
 - Use `new RuleCondition(rule)` for a leaf with metadata. `RuleGroup.FromRules(document.Rules)` copies a nonempty list, including parsed JSON definitions, into an `All` group. `RuleGroup.FromEngine(engine, key)` captures matching registrations with their IDs. Both are snapshots. Rebuild the group after changes to the source. The 3.1 JSON schema continues to represent flat rule lists.
+
+## Fluent definitions
+
+Version 3.3 adds `RuleSet.For<T>()`. Each `Rule(code)` begins a new condition. Use a typed predicate for application logic or a string for externally defined expressions and named parameters.
+
+```cs
+var rules = RuleSet.For<Applicant>()
+    .Rule("AGE").When(a => a.Age >= 18)
+        .WithName("Minimum age").WithMessage("Must be at least 18.")
+    .Rule("INCOME").When("Income >= @Minimum")
+        .WithSeverity(RuleSeverity.Warning).WithKey("Eligibility")
+    .Rule("FUTURE").When(a => a.Age >= 21).Enabled(false)
+    .Build();
+
+var values = new { Minimum = 45000 };
+Console.WriteLine(rules.Check(values).IsValid); // True
+Console.WriteLine(rules.Validate(applicant, values)); // False
+foreach (var result in rules.ValidateDetailed(applicant, values).Results)
+    Console.WriteLine($"{result.Code}  {result.Status}");
+```
+
+- `Build()` combines entries with `All`. Use `BuildAny()` or `BuildAtLeast(n)` for another root operator. Each `AddGroup(group)` inserts one subtree. `Rule.When<Applicant>(a => a.Age >= 18)` creates a typed leaf directly.
+- A nonblank code and exactly one condition per fluent rule are required. Constructing a set snapshots its definitions. Use `Check` to verify strings and type compatibility before evaluating. A predicate exception is an evaluation error. Type mismatches appear as compilation errors.
+- `RuleSet<T>` owns its tree. Passing an `IRuleGroupEngine` to `For<T>(engine)` shares the engine's expression cache. The tree is independent of its registered rules. Keys on tree leaves are diagnostic metadata.
+- Typed predicates are ordinary `Func<T, bool>` delegates. They run directly and appear as `[typed predicate]` in reports. They bypass the expression cache and cannot be exported as JSON. Use stable codes to identify them. Avoid capturing mutable state when sharing definitions across threads or versions.
 
 ## JSON rule configuration
 

@@ -20,6 +20,8 @@ namespace GSoulavy.RuleEngine
 
    public sealed class RuleCondition : RuleNode
    {
+      internal const string PredicateLabel = "[typed predicate]";
+      private readonly Delegate? _predicate;
       public RuleInfo Rule { get; }
 
       public RuleCondition(IRule rule) : this(new RuleInfo(rule, nameof(rule))) { }
@@ -27,6 +29,19 @@ namespace GSoulavy.RuleEngine
       internal RuleCondition(RuleInfo rule)
       {
          Rule = rule;
+      }
+
+      internal RuleCondition(IRule rule, Delegate? predicate) : this(rule)
+      {
+         _predicate = predicate;
+      }
+
+      internal Func<T, bool>? GetPredicate<T>()
+      {
+         if (_predicate == null)
+            return null;
+         return _predicate as Func<T, bool>
+            ?? throw new ArgumentException($"The predicate cannot accept facts of type {typeof(T)}.");
       }
    }
 
