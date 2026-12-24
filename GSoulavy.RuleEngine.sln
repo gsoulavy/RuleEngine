@@ -18,6 +18,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution 
 		README.md = README.md
 	EndProjectSection
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GSoulavy.RuleEngine.DecisionTables", "GSoulavy.RuleEngine.DecisionTables\GSoulavy.RuleEngine.DecisionTables.csproj", "{E0A1DF6E-53DA-48E1-8C11-DD7C65192D56}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "GSoulavy.RuleEngine.DecisionTables.Json", "GSoulavy.RuleEngine.DecisionTables.Json\GSoulavy.RuleEngine.DecisionTables.Json.csproj", "{8902B6D4-67A4-48D0-8B58-634CD1771AD6}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -44,6 +48,14 @@ Global
 		{982A673F-697E-4400-BB5B-DBEF8575516F}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{982A673F-697E-4400-BB5B-DBEF8575516F}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{982A673F-697E-4400-BB5B-DBEF8575516F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E0A1DF6E-53DA-48E1-8C11-DD7C65192D56}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E0A1DF6E-53DA-48E1-8C11-DD7C65192D56}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E0A1DF6E-53DA-48E1-8C11-DD7C65192D56}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E0A1DF6E-53DA-48E1-8C11-DD7C65192D56}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8902B6D4-67A4-48D0-8B58-634CD1771AD6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8902B6D4-67A4-48D0-8B58-634CD1771AD6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8902B6D4-67A4-48D0-8B58-634CD1771AD6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8902B6D4-67A4-48D0-8B58-634CD1771AD6}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

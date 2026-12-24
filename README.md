@@ -1,4 +1,4 @@
-# GSoulavy.RuleEngine 3.5
+# GSoulavy.RuleEngine 4.0
 
 [![.NET](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml)
 [![Release to NuGet](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml)
@@ -8,26 +8,27 @@ RuleEngine evaluates expressions against .NET objects and collections. You can a
 
 ### What's new
 
+- **4.0** · [Decision tables](#decision-tables) select typed outcomes from rows. [JSON decision tables](#json-decision-tables) add serialization and checked reloading.
 - **3.5** · [Simulation and version history](#simulation-and-version-history) compare decisions before activation and support rollback.
 - **3.4** · [Dependency injection and ASP.NET Core](#dependency-injection-and-aspnet-core) provide shared services and Minimal API validation.
 - **3.3** · [Fluent definitions](#fluent-definitions) combine typed predicates and expressions.
 - **3.2** · [Nested groups](#nested-groups) combine conditions with `All`, `Any`, `Not` and `AtLeast`.
 - **3.1** · [GSoulavy.RuleEngine.Json](#json-rule-configuration) adds versioned JSON documents, snapshot export and checked reloading.
 
-[Quick start](#quick-start) · [Choosing a method](#choosing-a-method) · [Rule selection](#rule-selection) · [Rule metadata and severity](#rule-metadata-and-severity) · [Named parameters](#named-parameters) · [Reports and diagnostics](#reports-and-diagnostics) · [Managing rules](#managing-rules) · [JSON configuration](#json-rule-configuration) · [Caching](#caching) · [Upgrading](#upgrading) · [Development](#development)
+[Quick start](#quick-start) · [Decision tables](#decision-tables) · [Choosing a method](#choosing-a-method) · [Rule selection](#rule-selection) · [Rule metadata and severity](#rule-metadata-and-severity) · [Named parameters](#named-parameters) · [Reports and diagnostics](#reports-and-diagnostics) · [Managing rules](#managing-rules) · [JSON configuration](#json-rule-configuration) · [Caching](#caching) · [Upgrading](#upgrading) · [Development](#development)
 
 ## Quick start
 
 Choose one package. For rules defined in code, use the core package or reference `GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj` from a local checkout.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine --version 3.5.0
+dotnet add package GSoulavy.RuleEngine --version 4.0.0
 ```
 
 For JSON configuration, use the following package or reference `GSoulavy.RuleEngine.Json/GSoulavy.RuleEngine.Json.csproj`. NuGet brings in both the core and `System.Text.Json`.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine.Json --version 3.5.0
+dotnet add package GSoulavy.RuleEngine.Json --version 4.0.0
 ```
 
 A **fact** is the input to a rule. Refer to its properties directly, as in `income >= 30000`. Property names ignore case and the `f.` prefix is optional. A **key** groups rules that should run together. A **registration ID** identifies one rule within a kernel, even when multiple rules have the same key.
@@ -87,6 +88,8 @@ Except for the standalone web app, try each C# example independently by insertin
 | Follow changes to a JSON file | `WatchJsonFileAsync<T>(path, interval, onReload, cancellationToken, parameters)` | `Task` |
 | Calculate a value of a chosen type | `Evaluate<T, TR>(fact, expression)` | `TR` |
 | Obtain a reusable function | `Compile<T, TR>(expression)` | `Func<T, TR>` |
+| Select typed outcomes using a [decision table](#decision-tables) | `table.Evaluate(input, parameters)` | `DecisionResult<TOutput>` |
+| Check table conditions and coverage | `table.Analyze(parameters)` | `DecisionAnalysis` |
 
 Use `IKernel` for the original Boolean and registration methods. `IRuleEngine` extends it with typed evaluation, reports and rule management. `IParameterizedRuleEngine` adds the 3.0 parameter overloads and checked replacement methods. `IRuleGroupEngine` adds group validation and diagnostics. `Kernel` implements all four. Share the same kernel instance when callers need the same registrations and cache.
 
@@ -458,6 +461,211 @@ foreach (var result in rules.ValidateDetailed(applicant, values).Results)
 - `RuleSet<T>` owns its tree. Passing an `IRuleGroupEngine` to `For<T>(engine)` shares the engine's expression cache. The tree is independent of its registered rules. Keys on tree leaves are diagnostic metadata.
 - Typed predicates are ordinary `Func<T, bool>` delegates. They run directly and appear as `[typed predicate]` in reports. They bypass the expression cache and cannot be exported as JSON. Use stable codes to identify them. Avoid capturing mutable state when sharing definitions across threads or versions.
 
+## Decision tables
+
+A decision table maps an input to one or more **typed outputs**. Each row has an ID, conditions and a value. The hit policy decides how to combine matching rows. Use a rule set when you only need a pass/fail decision.
+
+Both optional packages target .NET Standard 2.0. Choose one installation command. The JSON package includes the table API transitively. Neither package requires an ASP.NET Core host.
+
+```sh
+dotnet add package GSoulavy.RuleEngine.DecisionTables --version 4.0.0
+dotnet add package GSoulavy.RuleEngine.DecisionTables.Json --version 4.0.0
+```
+
+### A shipping decision in C#
+
+A UK order of at least 50 ships for free. A smaller UK order costs 4.99 to ship. Other destinations use the 14.99 fallback. The first row is more specific, so the order of rows matters.
+
+| Row | Country | OrderTotal | Shipping cost |
+| --- | --- | --- | ---: |
+| FREE | UK | >= 50 | 0.00 |
+| UK | UK | any | 4.99 |
+| Default | any | any | 14.99 |
+
+Paste this example into a console application's `Program.cs`.
+
+```cs
+using System;
+using GSoulavy.RuleEngine.DecisionTables;
+
+var shipping = DecisionTable.For<Order, decimal>()
+    .WithName("ShippingCost")
+    .WithVersion("1")
+    .WithHitPolicy(HitPolicy.First)
+    .Row("FREE")
+        .WhenColumn("Country", "UK")
+        .WhenColumn("OrderTotal", ">= 50")
+        .Then(0m)
+    .Row("UK").WhenColumn("Country", "UK").Then(4.99m)
+    .WithDefault(14.99m)
+    .Build();
+
+var decision = shipping.EvaluateDetailed(new Order("UK", 50m));
+Console.WriteLine(decision.Status);                 // Matched
+Console.WriteLine(decision.Output);                 // 0
+Console.WriteLine(decision.MatchedRows[0]);         // FREE
+Console.WriteLine(decision.EvaluatedRows.Count);    // 1
+
+public sealed record Order(string Country, decimal OrderTotal);
+```
+
+The remaining examples use the same `Order` type. Insert additional top-level statements before the record declaration. Put any new `using` directives at the top of the file.
+
+### Defining rows
+
+- `Row(id, priority: 0, enabled: true)` starts a row. IDs must be nonblank and unique ignoring case. `Then(value)` completes it. Supply at least one row. A row without conditions matches every input. A disabled row never matches.
+- Conditions on a row are combined with AND. Column tests run first, followed by the other conditions in declaration order. A false test skips the rest of that row.
+- `WhenColumn(name, condition)` reads a direct public property, ignoring case. Each column getter runs at most once per evaluation. Multiple tests on the same column form an intersection. An omitted test accepts any value. An explicit null tests for null.
+- `When(x => ...)` accepts a C# predicate. `When("...")` uses the kernel's [expression syntax](#expressions-and-result-types), including optional `f.`, [named parameters](#named-parameters) and the compiled expression cache. `When(group)` accepts an existing `RuleGroup`, including `rules.Root` from a `RuleSet<T>`.
+- `DecisionTable.For<TInput, TOutput>(engine)` accepts a shared `IRuleGroupEngine`. Omitting it creates a kernel. Evaluating a table leaves the kernel's registered rules alone.
+- `Build()` snapshots the definitions. Reuse a built table across calls. Confine the mutable builder to one thread. Outputs, captured services and predicate closures are shared by reference. Prefer immutable outputs and thread-safe, side-effect-free predicates.
+
+```cs
+var offers = DecisionTable.For<Order, string>()
+    .WithName("Offers")
+    .WithHitPolicy(HitPolicy.Collect)
+    .Row("DOMESTIC").When(x => x.Country == "UK").Then("Local delivery")
+    .Row("BULK").When("orderTotal >= @Minimum").Then("Bulk discount")
+    .Build();
+
+var applied = offers.Evaluate(new Order("UK", 75m), new { Minimum = 60m });
+Console.WriteLine(string.Join(", ", applied.Outputs)); // Local delivery, Bulk discount
+```
+
+### Hit policies and results
+
+The policy names follow DMN terminology. The library uses its own table format.
+
+| `HitPolicy` | When multiple enabled rows match |
+| --- | --- |
+| `Unique` (default) | Return `Conflict`, including when the outputs are equal. |
+| `First` | Stop at the first match. Later rows are never invoked, even by `EvaluateDetailed`. |
+| `Any` | Return one value if all outputs compare equal under `EqualityComparer<TOutput>.Default`. Otherwise return `Conflict`. Records are useful for value equality. |
+| `Priority` | Return one highest-ranked output. Ties favor the earlier row. |
+| `Collect` | Return every matching value, including duplicates, or aggregate the values. |
+| `RuleOrder` | Return every matching value in row order. |
+| `OutputOrder` | Return every matching value in priority order. Ties retain declaration order. |
+
+For `Priority` and `OutputOrder`, lower integer row priorities win. To rank by outcome instead, call `.WithOutputPriority("urgent", "standard", "deferred")`. List distinct values from highest to lowest and include every row's output. The list takes precedence over row priorities.
+
+Use `.WithHitPolicy(HitPolicy.Collect).WithAggregation(Aggregation.Sum)` for totals. `Sum`, `Count`, `Min` and `Max` accept `int`, `long`, `decimal` or `double` outputs. The aggregate uses the same type. Integer and decimal overflow or a non-finite double sum returns `Error`. Zero matches follow the same fallback rules as other policies, including for `Count`.
+
+| `DecisionStatus` | What the caller receives |
+| --- | --- |
+| `Matched` | One or more values in `Outputs`. Zero, false and null can all be valid outputs. |
+| `NoMatch` | No matching row and no fallback. `Outputs` is empty. |
+| `Defaulted` | No matching row. The single output is the value supplied to `WithDefault`. |
+| `Conflict` | `Unique` or `Any` was violated. No output is selected. |
+| `Error` | An evaluated condition, getter or output operation failed. Evaluation stops without returning a partial decision or fallback. Cancellation propagates. |
+
+`Output` requires exactly one value and throws otherwise. Use `Outputs` for multi-value policies and check `Status` before reading a single result. `HasOutput` means at least one value is available. Both evaluation methods report `Name`, `Version`, `HitPolicy`, `MatchedRows` in declaration order, `Elapsed` and an optional `Diagnostic`. `EvaluateDetailed` also records the ID, status and duration of each visited row in `EvaluatedRows`. Diagnostics can include exception messages. Keep them internal.
+
+### Analyzing a table
+
+```cs
+var analysis = shipping.Analyze();
+foreach (var issue in analysis.Diagnostics)
+    Console.WriteLine($"{issue.Issue} {string.Join(", ", issue.RowIds)} {issue.Message}");
+```
+
+The shipping example reports an intentional overlap between FREE and UK. It is valid under `First`. Changing the policy to `Unique` would also report a conflict.
+
+`Analyze(parameters)` checks expressions, including disabled rows, without running input getters or predicates. For enabled column tests it considers boundary values, the spaces between them, nullable values and combinations across columns. It assumes the properties can vary independently. The report distinguishes two questions.
+
+- **IsValid** is false for an invalid expression, a contradictory row or a proven hit-policy conflict. Duplicates, overlaps, rows shadowed by earlier `First` matches and gaps without a fallback are advisory. Overlap and conflict diagnostics give a witness set of rows.
+- **IsComplete** is false if there are unchecked conditions, compilation errors or a combination limit. Expressions, typed predicates and external rule groups receive `UnverifiedCondition`. Static analysis does not infer their possible outcomes. The cross product is bounded to 32,768 combinations and a work budget of one million row and cell checks. `AnalysisLimit` means the column scan was skipped. Use simulation to check representative inputs.
+
+### JSON decision tables
+
+Install `GSoulavy.RuleEngine.DecisionTables.Json` for reading, writing and checked reloading. Its [schema](https://github.com/gsoulavy/RuleEngine/blob/master/GSoulavy.RuleEngine.DecisionTables.Json/decision-table.schema.json) is packed at `schemas/decision-table.schema.json`. This format is independent of [JSON rule sets](#json-rule-configuration).
+
+Save the equivalent shipping table as `shipping.json`.
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "ShippingCost",
+  "version": "1",
+  "hitPolicy": "First",
+  "defaultOutput": 14.99,
+  "columns": [
+    { "name": "Country", "type": "string" },
+    { "name": "OrderTotal", "type": "decimal" }
+  ],
+  "rows": [
+    { "id": "FREE", "conditions": { "Country": "UK", "OrderTotal": ">= 50" }, "output": 0 },
+    { "id": "UK", "conditions": { "Country": "UK" }, "output": 4.99 }
+  ]
+}
+```
+
+```cs
+using GSoulavy.RuleEngine.DecisionTables.Json;
+
+var json = System.IO.File.ReadAllText("shipping.json");
+var parsed = JsonDecisionTable.Parse<Order, decimal>(json);
+var cost = parsed.Evaluate(new Order("UK", 49m)).Output; // 4.99
+var serialized = parsed.ToJson();
+```
+
+- Required fields are `schemaVersion` (1), `name` and a nonempty `rows` array. Each row requires `id` and `output`. Unknown or duplicate fields, duplicate IDs, type mismatches and unknown columns are rejected. Optional `$schema` is editor metadata. The loader never retrieves it.
+- `version` is an opaque string required for publication to history. `hitPolicy` defaults to `Unique`, `aggregation` to `None`. `outputPriority` takes an array of ranked values. Policy and aggregation names use the exact casing shown above. Each row may set `priority` and `isEnabled`.
+- Declare each property used in `conditions` in `columns`. Supported types are `string`, `bool`, `int`, `long` and `decimal`, including nullable properties. String equality is ordinal and case-sensitive. Numeric cells accept invariant literals and comparisons with `=`, `==`, `!=`, `<`, `<=`, `>` or `>=`. Use a decimal point and no thousands separators or exponent. An array such as `[">= 10", "< 50"]` applies both tests.
+- A row can also include `"expressions": ["OrderTotal >= @Minimum"]`. Only use expressions from trusted authors and follow the [expression restrictions](#trust-and-expression-restrictions). Literal column values are never concatenated into executable expressions.
+- `Parse` checks the structure, columns and typed outputs. Call `Analyze(parameters)` to check expression bindings. `ToJson()` serializes cell and expression rows, including disabled rows. It throws `NotSupportedException` for C# predicates and external rule groups. Use JSON-compatible output types with camel-case properties.
+
+### Simulation, activation and rollback
+
+```cs
+var history = new DecisionTableHistory<Order, decimal>("ShippingCost");
+var reload = history.ReloadJsonFile("shipping.json");
+if (!reload.Succeeded)
+    throw new InvalidOperationException(reload.Error);
+
+var current = history.Active!;
+var proposed = DecisionTable.For<Order, decimal>()
+    .WithName("ShippingCost").WithVersion("2").WithHitPolicy(HitPolicy.First)
+    .Row("FREE").WhenColumn("Country", "UK").WhenColumn("OrderTotal", ">= 75").Then(0m)
+    .Row("UK").WhenColumn("Country", "UK").Then(4.99m)
+    .WithDefault(14.99m).Build();
+
+var inputs = new[] { new Order("UK", 60m), new Order("UK", 80m) };
+var impact = current.Compare(proposed, inputs);
+Console.WriteLine(impact.ChangedDecisionCount); // 1
+Console.WriteLine(impact.Proposed.RowHits["FREE"]); // 1
+
+if (history.TryPublish(proposed, out var check))
+    history.TryActivate("1", out var rollbackCheck);
+```
+
+`Simulate(inputs)` returns per-input results, status counts and row hit counts. `Compare` evaluates both tables on each input before advancing the sequence. `ChangedIndices` lists zero-based positions where the status or ordered outputs changed. Both methods accept named parameters and cancellation. Comparison accepts separate `proposedParameters`. Predicates and getters run during simulation, so keep them free of side effects.
+
+`ReloadJson` and `ReloadJsonFile` parse, analyze and publish a complete revision. File input is strict UTF-8. Supply the same parameter types used during evaluation. A read failure, malformed document, wrong name, reused version or failed analysis leaves the previous revision active. Inspect `Succeeded`, `Error` and `Analysis`. Incomplete analysis alone does not block publication. To require complete static coverage, parse first and check both flags and any `MissingCoverage` diagnostic before publishing.
+
+History is in memory and retains all published versions. Names and versions are case-sensitive. Read `Active` once per request to capture a consistent snapshot. It is null until first publication. `GetVersions()` returns a snapshot in publication order. Direct `TryPublish` throws for a duplicate version or wrong table name. `TryActivate` rechecks the stored table with the supplied parameters and throws for an unknown version.
+
+### Named tables in a Minimal API
+
+Use the host's keyed services to register multiple tables of the same type. The following example uses the `shipping` table above in an ASP.NET Core application. Only the selected output is returned to the client.
+
+```cs
+builder.Services.AddKeyedSingleton("shipping", shipping);
+var app = builder.Build();
+app.MapPost("/shipping", (Order order,
+    [FromKeyedServices("shipping")] DecisionTable<Order, decimal> table) =>
+{
+    var decision = table.Evaluate(order);
+    return decision.Status switch
+    {
+        DecisionStatus.Matched or DecisionStatus.Defaulted => Results.Ok(decision.Output),
+        DecisionStatus.NoMatch => Results.UnprocessableEntity(),
+        _ => Results.Problem(statusCode: 500)
+    };
+});
+```
+
+To share the kernel cache, call `AddRuleEngine()` from the optional dependency injection package and use a keyed factory that passes `services.GetRequiredService<IRuleGroupEngine>()` to `DecisionTable.For`. For reloadable tables, register the history and read its active revision inside the endpoint.
+
 ## Dependency injection and ASP.NET Core
 
 Version 3.4 introduces two optional packages. Install the one that fits your host. Keep package versions aligned.
@@ -478,7 +686,7 @@ Add `using Microsoft.Extensions.DependencyInjection;` to a host that has a servi
 In a .NET 10 or later web project, install the web integration.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine.AspNetCore --version 3.5.0
+dotnet add package GSoulavy.RuleEngine.AspNetCore --version 4.0.0
 ```
 
 Use this standalone `Program.cs` with the Web SDK and implicit usings enabled.
@@ -763,6 +971,10 @@ Calling an already obtained delegate directly does not perform a cache lookup. R
 
 ## Upgrading
 
+### From 3.5 to 4.0
+
+The original four packages keep their existing APIs and do not depend on the table packages. Existing rule documents still use schema version 1. Install the appropriate decision table package to opt in. Align direct RuleEngine package references at 4.0.0.
+
 ### From 3.1 through 3.5
 
 The existing registration APIs and JSON schema version 1 remain compatible. The newer APIs are additive. Use `Kernel` or `IRuleGroupEngine` for group methods. Use `RuleSet<T>` for reusable typed definitions. Align direct package references with the version of the optional integrations you install.
@@ -789,7 +1001,7 @@ The existing `IRule`, `IKernel` and `IRuleEngine` contracts are unchanged. Metad
 
 ## Development
 
-The core, JSON and dependency injection packages target `netstandard2.0`. The ASP.NET Core package targets `net10.0` and references the ASP.NET Core shared framework. The tests use xUnit v3 with Microsoft.Testing.Platform. Run these commands from the repository root.
+The core, JSON, dependency injection and both decision table packages target `netstandard2.0`. The ASP.NET Core package targets `net10.0` and references the ASP.NET Core shared framework. The tests use xUnit v3 with Microsoft.Testing.Platform. Run these commands from the repository root.
 
 ```sh
 dotnet restore GSoulavy.RuleEngine.sln
@@ -802,13 +1014,13 @@ The .NET 10 SDK builds and runs the `net10.0` tests. With the .NET 11 SDK, insta
 
 ### CI and releases
 
-Pushes and pull requests targeting `master` run the build and tests on Windows and Linux. CI audits direct and transitive packages, treats warnings as errors, tests .NET 10 and 11, and archives all four NuGet packages from the Linux build.
+Pushes and pull requests targeting `master` run the build and tests on Windows and Linux. CI audits direct and transitive packages, treats warnings as errors, tests .NET 10 and 11, and archives all six NuGet packages from the Linux build.
 
 Publishing a GitHub release runs the same checks. The release workflow accepts a three-part version with an optional `v` prefix and prerelease suffix, such as `3.1.0` or `v3.1.0-rc.1`. A local `dotnet pack` only creates packages.
 
-After verification, the publish job uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). It checks for all four files before pushing the core, JSON, dependency injection and ASP.NET Core packages in that order. Retries skip duplicate versions. Only this job has `id-token: write`. The [NuGet login action](https://github.com/NuGet/login) exchanges a GitHub Actions OIDC token for a short-lived API key immediately before the push. The workflow does not read a stored `NUGET_API_KEY` secret.
+After verification, the publish job uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). It checks for all six files before pushing core, rule JSON, dependency injection, ASP.NET Core, decision tables and table JSON in that order. Retries skip duplicate versions. Only this job has `id-token: write`. The [NuGet login action](https://github.com/NuGet/login) exchanges a GitHub Actions OIDC token for a short-lived API key immediately before the push. The workflow does not read a stored `NUGET_API_KEY` secret.
 
-**Before publishing 3.4 or later for the first time**, extend the [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedpublishing) named `rule-engine-release` to include `GSoulavy.RuleEngine.DependencyInjection` and `GSoulavy.RuleEngine.AspNetCore` alongside the core and JSON IDs. Allow creation of these packages for the first push, then limit all four exact IDs to new versions. The table shows the intended settings after publication.
+**Before publishing 4.0 for the first time**, extend the [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedpublishing) named `rule-engine-release` to include `GSoulavy.RuleEngine.DecisionTables` and `GSoulavy.RuleEngine.DecisionTables.Json` alongside the existing four IDs. Allow creation of these packages for the first push, then limit all six exact IDs to new versions. The table shows the intended settings after publication.
 
 | Setting | Value |
 | --- | --- |
@@ -818,7 +1030,7 @@ After verification, the publish job uses [NuGet Trusted Publishing](https://lear
 | Workflow file | `release.yml` |
 | GitHub environment | Leave blank |
 | Scope | Push only new package versions |
-| Glob Patterns and Packages | `GSoulavy.RuleEngine`, `GSoulavy.RuleEngine.Json`, `GSoulavy.RuleEngine.DependencyInjection`, `GSoulavy.RuleEngine.AspNetCore` |
+| Glob Patterns and Packages | `GSoulavy.RuleEngine`, `GSoulavy.RuleEngine.Json`, `GSoulavy.RuleEngine.DependencyInjection`, `GSoulavy.RuleEngine.AspNetCore`, `GSoulavy.RuleEngine.DecisionTables`, `GSoulavy.RuleEngine.DecisionTables.Json` |
 
 ## License
 

@@ -21,6 +21,7 @@
     <ProjectReference Include="..\GSoulavy.RuleEngine\GSoulavy.RuleEngine.csproj" />
     <ProjectReference Include="..\GSoulavy.RuleEngine.Json\GSoulavy.RuleEngine.Json.csproj" />
     <ProjectReference Include="..\GSoulavy.RuleEngine.AspNetCore\GSoulavy.RuleEngine.AspNetCore.csproj" />
+    <ProjectReference Include="..\GSoulavy.RuleEngine.DecisionTables.Json\GSoulavy.RuleEngine.DecisionTables.Json.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>8.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <Authors>Gab Soulavy</Authors>
+    <Company>Gab Soulavy</Company>
+    <Description>Build, analyze and evaluate typed decision tables with GSoulavy.RuleEngine.</Description>
+    <Copyright>Gab Soulavy</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/gsoulavy/RuleEngine</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/gsoulavy/RuleEngine.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>Rules Engine Decision Tables policies simulation</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Version>4.0.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GSoulavy.RuleEngine\GSoulavy.RuleEngine.csproj" />
+    <None Include="..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>
