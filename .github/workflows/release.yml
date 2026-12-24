@@ -32,10 +32,18 @@ jobs:
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
         with:
           user: gsoulavy
-      - name: Publish the tested package
+      - name: Publish the tested packages
         shell: bash
         env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
-          dotnet nuget push "$RUNNER_TEMP"/package/GSoulavy.RuleEngine.*.nupkg \
-            --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+          version="${RELEASE_TAG#v}"
+          core="$RUNNER_TEMP/package/GSoulavy.RuleEngine.$version.nupkg"
+          json="$RUNNER_TEMP/package/GSoulavy.RuleEngine.Json.$version.nupkg"
+          test -f "$core"
+          test -f "$json"
+          for package in "$core" "$json"; do
+            dotnet nuget push "$package" --skip-duplicate \
+              --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
+          done

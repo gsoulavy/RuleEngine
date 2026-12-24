@@ -26,7 +26,7 @@ namespace GSoulavy.RuleEngine
 
       public void AddRule(IRule rule) => RegisterRule(rule);
 
-      /// <summary>Registers an enabled rule and returns its ID for subsequent changes.</summary>
+      /// <summary>Registers a rule with its optional initial state and returns its ID.</summary>
       public Guid RegisterRule(IRule rule)
       {
          var registration = new RuleInfo(rule, nameof(rule));

@@ -1,4 +1,4 @@
-# GSoulavy.RuleEngine 3.0
+# GSoulavy.RuleEngine 3.1
 
 [![.NET](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml)
 [![Release to NuGet](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml)
@@ -6,14 +6,22 @@
 
 RuleEngine evaluates expressions against .NET objects and collections. You can ask for a Boolean decision, get a report explaining each rule's outcome, or compile a typed expression for repeated use. The library targets **.NET Standard 2.0** and uses `System.Linq.Dynamic.Core`.
 
-[Quick start](#quick-start) · [Choosing a method](#choosing-a-method) · [Rule selection](#rule-selection) · [Rule metadata and severity](#rule-metadata-and-severity) · [Named parameters](#named-parameters) · [Reports and diagnostics](#reports-and-diagnostics) · [Managing rules](#managing-rules) · [Caching](#caching) · [Upgrading](#upgrading) · [Development](#development)
+**New in 3.1** · [GSoulavy.RuleEngine.Json](#json-rule-configuration) adds versioned JSON documents, snapshot export and checked reloading. It targets .NET Standard 2.0 and references the core package. Projects using only the core keep their existing dependencies.
+
+[Quick start](#quick-start) · [Choosing a method](#choosing-a-method) · [Rule selection](#rule-selection) · [Rule metadata and severity](#rule-metadata-and-severity) · [Named parameters](#named-parameters) · [Reports and diagnostics](#reports-and-diagnostics) · [Managing rules](#managing-rules) · [JSON configuration](#json-rule-configuration) · [Caching](#caching) · [Upgrading](#upgrading) · [Development](#development)
 
 ## Quick start
 
-Install version 3.0.0 from NuGet or reference `GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj` from a local checkout.
+Choose one package. For rules defined in code, use the core package or reference `GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj` from a local checkout.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine --version 3.0.0
+dotnet add package GSoulavy.RuleEngine --version 3.1.0
+```
+
+For JSON configuration, use the following package or reference `GSoulavy.RuleEngine.Json/GSoulavy.RuleEngine.Json.csproj`. NuGet brings in both the core and `System.Text.Json`.
+
+```sh
+dotnet add package GSoulavy.RuleEngine.Json --version 3.1.0
 ```
 
 A **fact** is the input to a rule. Refer to its properties directly, as in `income >= 30000`. Property names ignore case and the `f.` prefix is optional. A **key** groups rules that should run together. A **registration ID** identifies one rule within a kernel, even when multiple rules have the same key.
@@ -69,6 +77,8 @@ Each C# example below can be tried independently by inserting it **before the `A
 | Check registered expressions without a fact | `CheckRules<T>(key)` | `ValidationResult` |
 | Check a proposed set without changing the active rules | `CheckProposedRules<T>(rules, parameters)` | `ValidationResult` |
 | Check and activate a complete set in one operation | `TryReplaceRules<T>(rules, out report, parameters)` | `bool` |
+| Load and activate JSON with the optional package | `ReloadJson<T>(json, parameters)` or `ReloadJsonFile<T>(path, parameters)` | `JsonReloadResult` |
+| Follow changes to a JSON file | `WatchJsonFileAsync<T>(path, interval, onReload, cancellationToken, parameters)` | `Task` |
 | Calculate a value of a chosen type | `Evaluate<T, TR>(fact, expression)` | `TR` |
 | Obtain a reusable function | `Compile<T, TR>(expression)` | `Func<T, TR>` |
 
@@ -298,12 +308,12 @@ Argument checks run before reporting. Detailed methods also let critical failure
 
 You can use `Rule` or an existing model that implements `IRule`. The interface requires a read/write `string? Key` and a read/write `string Expression`. Custom models can also implement `IRuleMetadata` to expose `Code`, `Name`, `FailureMessage` and `Severity`. Plain `IRule` models remain required rules.
 
-The kernel copies the key, expression and metadata when a rule is registered. Editing the source object later leaves the registered values unchanged. Registrations and their IDs live in memory for that kernel.
+The kernel copies the key, expression, metadata and initial enabled state when a rule is registered. Rules start enabled by default. A model can implement `IRuleState` to supply its initial `bool IsEnabled` value. Editing the source object later leaves the registered values unchanged. Registrations and their IDs live in memory for that kernel.
 
 | Operation | Behavior |
 | --- | --- |
-| `AddRule(rule)`, `AddRules(rules)` | Append enabled registrations, preserving duplicates and input order. |
-| `RegisterRule(rule)` | Add one enabled rule and return its new `Guid`. |
+| `AddRule(rule)`, `AddRules(rules)` | Append registrations, preserving initial state, duplicates and input order. |
+| `RegisterRule(rule)` | Add one rule and return its new `Guid`. |
 | `RuleCount` | Count all registrations, including disabled ones. |
 | `GetRules(key)` | Return a read-only snapshot of matching `RuleInfo` objects. Omit the key to list all rules, including disabled ones. |
 | `UpdateRule(id, replacement)` | Copy a new key, expression and metadata while retaining the ID, position and enabled state. |
@@ -311,7 +321,7 @@ The kernel copies the key, expression and metadata when a rule is registered. Ed
 | `RemoveRule(id)` | Remove exactly the identified registration. |
 | `RemoveRule(rule)`, `RemoveRules(rules)` | Remove one registration per supplied rule. Prefer the original instance, then compare keys using the kernel's setting and expressions using exact text. A null source key only matches an unkeyed rule in this fallback. |
 | `RemoveRulesByKey(key)` | Remove every matching registration, including disabled ones, and return the number removed. By default this includes all case variants. A null key throws `ArgumentNullException`. |
-| `ReplaceRules(rules)` | Replace the entire set in one operation. All replacements start enabled and receive fresh IDs. An empty batch clears the set. |
+| `ReplaceRules(rules)` | Replace the entire set in one operation. All replacements receive fresh IDs and their supplied initial state. An empty batch clears the set. |
 | `CheckProposedRules<T>(rules, parameters)` | Check a separate set without activating it. Parameters are optional. |
 | `TryReplaceRules<T>(rules, out report, parameters)` | Activate the exact checked set only if nonempty and free of compilation errors. Parameters are optional. |
 | `ClearRules()` | Remove all registrations and return the number removed. |
@@ -366,7 +376,7 @@ Both methods enumerate their input once per call and compile every candidate as 
 
 | Candidate batch | `TryReplaceRules<T>` outcome | Active rules |
 | --- | --- | --- |
-| All expressions compile | `true`, status `Passed` | All candidates enabled with the IDs in the returned report |
+| All expressions compile | `true`, status `Passed` | All candidates with their initial states and the IDs in the returned report |
 | One or more compilation errors | `false`, status `Error` with per-rule diagnostics | Unchanged |
 | Empty | `false`, status `NoMatchingRules` | Unchanged |
 | Invalid registration arguments or interrupted enumeration | Exception propagates | Unchanged |
@@ -380,6 +390,157 @@ You can share a kernel across threads. Each validation, check or listing reads o
 Writers publish complete snapshots. `AddRules`, `RemoveRules` and `ReplaceRules` each take effect as a unit. Two separate operations can be observed separately. A full replacement supersedes edits published before it. Prefer batches for large updates because changing registrations copies the rule list.
 
 The kernel executes predicates outside the registration lock. Synchronize your own changes to shared facts, rule source objects or input collections. A snapshot protects the registered definitions and does not copy your facts.
+
+## JSON rule configuration
+
+Install `GSoulavy.RuleEngine.Json` and add `using GSoulavy.RuleEngine.Json;` at the top of the [quick start](#quick-start). Keep the same `engine` and `Applicant` type. Save the following document as `rules.json` in the application's working directory.
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "LoanEligibility",
+  "version": "2026.12",
+  "rules": [
+    {
+      "key": "Eligibility",
+      "code": "MINIMUM_AGE",
+      "name": "Minimum age",
+      "expression": "age >= @MinimumAge",
+      "failureMessage": "Applicant must meet the minimum age."
+    },
+    {
+      "key": "Eligibility",
+      "code": "INCOME",
+      "expression": "f.Income >= 30000",
+      "severity": "Warning",
+      "failureMessage": "Review the applicant's income."
+    },
+    {
+      "key": "Eligibility",
+      "code": "FUTURE_LIMIT",
+      "expression": "Income >= 50000",
+      "isEnabled": false
+    }
+  ]
+}
+```
+
+### Load and validate
+
+`ReloadJsonFile<T>` reads a UTF-8 file with or without a byte order mark. For an existing JSON string, call `engine.ReloadJson<Applicant>(json, limits)`. Either method checks the **entire** document against `T` before replacing all registered keys together.
+
+```cs
+var limits = new { MinimumAge = 18 };
+var load = engine.ReloadJsonFile<Applicant>("rules.json", limits);
+
+if (load.Succeeded)
+{
+    Console.WriteLine($"{load.Name} {load.Version} loaded");
+    var decision = engine.ValidateAllDetailed(applicant, "eligibility", limits);
+    foreach (var failure in decision.Failures)
+        Console.WriteLine($"{failure.Code}  {failure.FailureMessage}");
+}
+else if (load.Error is { } error)
+{
+    Console.WriteLine(error.Message);
+}
+else if (load.Report is { } check)
+{
+    foreach (var item in check.Results)
+        if (item.Error is { } problem)
+            Console.WriteLine($"{item.Code}  {problem.Message}");
+}
+```
+
+Sam is 17, so the example reports `MINIMUM_AGE`. The income warning passes and the disabled rule does not run. Supply named parameters when loading to check bindings and again when evaluating to provide the current values. Use the same parameter names and types. The engine stores only the definitions.
+
+| Outcome | `JsonReloadResult` | What readers see |
+| --- | --- | --- |
+| Missing or unreadable file, invalid UTF-8 | `Succeeded` is false, `Error` holds the read or decoding exception | Previous rules and IDs |
+| Invalid JSON, unsupported format or empty list | `Succeeded` is false, `Error` is a `JsonException` | Previous rules and IDs |
+| Any compilation error, including a missing parameter | `Succeeded` is false, `Report` contains all check results | Previous rules and IDs |
+| Every expression compiles as Boolean | `Succeeded` is true, `Report` contains the activated IDs | One complete replacement with fresh IDs |
+
+`Name` and `Version` identify the proposed document once it parses, even when compilation fails. A failed first load leaves a new engine empty. Check `Succeeded` before serving requests that require rules. Invalid API arguments such as a null engine or conflicting parameter names throw. A check compiles disabled rules and advisories too. It never runs a predicate, so a data-dependent error can still occur during evaluation.
+
+**Use trusted configuration.** JSON expressions have the same capabilities and [restrictions](#trust-and-expression-restrictions) as rules supplied in code. Restrict write access to the file. Keep runtime values in parameters and review diagnostic messages before logging them.
+
+### Document format
+
+The [JSON Schema](https://github.com/gsoulavy/RuleEngine/blob/master/GSoulavy.RuleEngine.Json/rules.schema.json) is also included at `schemas/rules.schema.json` in the JSON package. An optional `$schema` string can point your editor to a local copy. The loader never retrieves that URL.
+
+| Field | Behavior |
+| --- | --- |
+| `schemaVersion` | Required integer `1`. Other versions are rejected. |
+| `name`, `version` | Optional strings identifying your rule set and its revision. The application decides which revision to load. The engine does not compare revision numbers. |
+| `rules` | Required nonempty array in registration order. Repeated keys, codes and identical rules are allowed. Use `ClearRules()` for an intentional reset. |
+| `expression` | Required nonblank string on every rule. The usual [case sensitivity](#case-sensitivity) and parameter binding rules apply. |
+| `key`, `code`, `name`, `failureMessage` | Optional strings on a rule. Omitted or null values remain unset. |
+| `severity` | Exactly `"Error"` (default), `"Warning"` or `"Information"`. Numeric values are rejected. |
+| `isEnabled` | Boolean, defaults to `true`. A valid all-disabled set loads and produces `NoMatchingRules` during validation. |
+
+JSON property names are case-sensitive. Unknown or duplicate properties, comments, trailing commas and null rule entries are rejected. The loader never resolves CLR types from the document. Use the [named parameter](#named-parameters) syntax inside expression strings.
+
+### Preview, edit and serialize
+
+`JsonRuleSet.Parse` checks the document structure. The editable `Rules` list contains `JsonRule` objects, each derived from `Rule` with an `IsEnabled` property. Use the core preview method to check expressions without affecting the active engine.
+
+```cs
+var document = JsonRuleSet.Parse(System.IO.File.ReadAllText("rules.json"));
+var limits = new { MinimumAge = 18 };
+document.Rules[2].IsEnabled = true;
+document.Version = "2027.01";
+var preview = engine.CheckProposedRules<Applicant>(document.Rules, limits);
+
+if (preview.IsValid)
+{
+    string edited = document.ToJson();
+    var activated = engine.ReloadJson<Applicant>(edited, limits);
+    Console.WriteLine(activated.Succeeded); // True
+}
+```
+
+To export rules registered in code or edited with rule management, capture a single snapshot.
+
+```cs
+engine.SetRuleEnabled(ageId, false);
+var snapshot = JsonRuleSet.FromEngine(engine, name: "Eligibility", version: "1.0");
+string json = snapshot.ToJson();
+var restored = new Kernel();
+var reload = restored.ReloadJson<Applicant>(json);
+Console.WriteLine(reload.Succeeded);                // True
+Console.WriteLine(restored.GetRules()[0].IsEnabled); // False
+```
+
+Export preserves order, duplicates, exact expression strings, keys, metadata and enabled states. Registration IDs, facts, parameter values and compiled delegates stay out of the document. The kernel holds registrations only, so supply the document name and revision on export or retain the parsed document. Both `Parse` and `ToJson` throw `JsonException` for malformed document structures, including an empty rule list.
+
+### Watch a file
+
+Call `WatchJsonFileAsync<T>` for optional automatic reload. It attempts the first load immediately, then polls the file at the supplied interval. This example runs for five seconds. In a service, use the host's stopping token.
+
+```cs
+using var stop = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
+try
+{
+    await engine.WatchJsonFileAsync<Applicant>(
+        "rules.json",
+        TimeSpan.FromSeconds(1),
+        result => Console.WriteLine(result.Succeeded
+            ? $"Loaded {result.Name} {result.Version}"
+            : "Reload failed. Keeping the previous rules."),
+        stop.Token,
+        new { MinimumAge = 18 });
+}
+catch (OperationCanceledException) when (stop.IsCancellationRequested)
+{
+    // The last successful set remains available.
+}
+```
+
+- The watcher resolves the path once and reads the complete file on each poll. Unchanged text skips compilation and preserves IDs. An unchanged invalid document is reported once.
+- A continuous read failure generates one notification. When the file becomes readable, the watcher checks it again. Use `ReloadJsonFile<T>` to force an immediate recheck outside a watch loop.
+- Each loop completes its check and synchronous callback before waiting for the next poll. Keep the callback short. An exception from it faults the task. Cancel and await the task to stop watching.
+- Give one writer responsibility for the rule set. A full replacement supersedes earlier edits. To avoid exposing an intermediate file, write the complete document to a temporary file in the same directory and rename it over the destination in one operation.
 
 ## Caching
 
@@ -420,6 +581,10 @@ Calling an already obtained delegate directly does not perform a cache lookup. R
 
 ## Upgrading
 
+### From 3.0 to 3.1
+
+Existing rules and engines keep their contracts. The optional `IRuleState` interface lets a new registration start disabled. `Rule` still starts enabled. Add `GSoulavy.RuleEngine.Json` only in projects that read or write JSON rules. If your project already references the core package directly, update that reference to 3.1.0 as well.
+
 ### From 2.0 to 3.0
 
 **Breaking change for escaped properties.** A bare `@Name` now denotes a required parameter. If a 2.0 expression used `@Name` for a fact property, use `Name` or `f.@Name` instead. Quoted strings remain literal. Run `CheckRules<T>` with the expected parameters to find missing bindings before evaluating stored rules.
@@ -438,26 +603,26 @@ The existing `IRule`, `IKernel` and `IRuleEngine` contracts are unchanged. Metad
 
 ## Development
 
-The library still targets `netstandard2.0`. The tests use xUnit v3 with Microsoft.Testing.Platform. Run these commands from the repository root.
+Both libraries target `netstandard2.0`. The tests use xUnit v3 with Microsoft.Testing.Platform. Run these commands from the repository root.
 
 ```sh
 dotnet restore GSoulavy.RuleEngine.sln
 dotnet build GSoulavy.RuleEngine.sln -c Release --no-restore --warnaserror
 dotnet test --solution GSoulavy.RuleEngine.sln -c Release --no-build
-dotnet pack GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj -c Release --no-build
+dotnet pack GSoulavy.RuleEngine.sln -c Release --no-build
 ```
 
 The .NET 10 SDK builds and runs the `net10.0` tests. With the .NET 11 SDK, install both runtimes to run the full suite, or add `-f net10.0` or `-f net11.0` to the test command to select one runtime.
 
 ### CI and releases
 
-Pushes and pull requests targeting `master` run the build and tests on Windows and Linux. CI audits direct and transitive packages, treats warnings as errors, tests .NET 10 and 11, and archives a NuGet package from the Linux build.
+Pushes and pull requests targeting `master` run the build and tests on Windows and Linux. CI audits direct and transitive packages, treats warnings as errors, tests .NET 10 and 11, and archives both NuGet packages from the Linux build.
 
-Publishing a GitHub release runs the same checks. The release workflow accepts a three-part version with an optional `v` prefix and prerelease suffix, such as `3.0.0` or `v3.0.0-rc.1`. A local `dotnet pack` only creates a package.
+Publishing a GitHub release runs the same checks. The release workflow accepts a three-part version with an optional `v` prefix and prerelease suffix, such as `3.1.0` or `v3.1.0-rc.1`. A local `dotnet pack` only creates packages.
 
-After verification, the publish job downloads the tested package and uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). Only this job has `id-token: write`. The [NuGet login action](https://github.com/NuGet/login) exchanges a GitHub Actions OIDC token for a short-lived API key immediately before the push. The workflow does not read a stored `NUGET_API_KEY` secret.
+After verification, the publish job downloads both tested packages and uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). It checks for both files, pushes the core first, then the JSON package, and skips duplicate versions on retries. Only this job has `id-token: write`. The [NuGet login action](https://github.com/NuGet/login) exchanges a GitHub Actions OIDC token for a short-lived API key immediately before the push. The workflow does not read a stored `NUGET_API_KEY` secret.
 
-The [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedpublishing) for this repository is named `rule-engine-release`. If you rename the repository or workflow, update the policy to match.
+The [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedpublishing) for this repository is named `rule-engine-release`. **Before the first JSON release**, ensure Trusted Publishing covers both exact package IDs and permits creating `GSoulavy.RuleEngine.Json`. After the first publication, restrict pushes to new versions of those packages. The intended steady-state settings are below.
 
 | Setting | Value |
 | --- | --- |
@@ -467,7 +632,7 @@ The [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedp
 | Workflow file | `release.yml` |
 | GitHub environment | Leave blank |
 | Scope | Push only new package versions |
-| Glob Patterns and Packages | `GSoulavy.RuleEngine` |
+| Glob Patterns and Packages | `GSoulavy.RuleEngine` and `GSoulavy.RuleEngine.Json` |
 
 ## License
 

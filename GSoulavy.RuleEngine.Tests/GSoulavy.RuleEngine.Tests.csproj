@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\GSoulavy.RuleEngine\GSoulavy.RuleEngine.csproj" />
+    <ProjectReference Include="..\GSoulavy.RuleEngine.Json\GSoulavy.RuleEngine.Json.csproj" />
   </ItemGroup>
 
 </Project>

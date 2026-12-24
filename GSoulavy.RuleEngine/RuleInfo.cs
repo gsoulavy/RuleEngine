@@ -38,7 +38,7 @@ namespace GSoulavy.RuleEngine
          }
 
          Id = id ?? Guid.NewGuid();
-         IsEnabled = true;
+         IsEnabled = (rule as IRuleState)?.IsEnabled ?? true;
          _source = new WeakReference<IRule>(rule);
       }
 
