@@ -1,4 +1,4 @@
-# GSoulavy.RuleEngine 3.1
+# GSoulavy.RuleEngine 3.2
 
 [![.NET](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml)
 [![Release to NuGet](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml)
@@ -6,7 +6,10 @@
 
 RuleEngine evaluates expressions against .NET objects and collections. You can ask for a Boolean decision, get a report explaining each rule's outcome, or compile a typed expression for repeated use. The library targets **.NET Standard 2.0** and uses `System.Linq.Dynamic.Core`.
 
-**New in 3.1** · [GSoulavy.RuleEngine.Json](#json-rule-configuration) adds versioned JSON documents, snapshot export and checked reloading. It targets .NET Standard 2.0 and references the core package. Projects using only the core keep their existing dependencies.
+### What's new
+
+- **3.2** · [Nested groups](#nested-groups) combine conditions with `All`, `Any`, `Not` and `AtLeast`.
+- **3.1** · [GSoulavy.RuleEngine.Json](#json-rule-configuration) adds versioned JSON documents, snapshot export and checked reloading.
 
 [Quick start](#quick-start) · [Choosing a method](#choosing-a-method) · [Rule selection](#rule-selection) · [Rule metadata and severity](#rule-metadata-and-severity) · [Named parameters](#named-parameters) · [Reports and diagnostics](#reports-and-diagnostics) · [Managing rules](#managing-rules) · [JSON configuration](#json-rule-configuration) · [Caching](#caching) · [Upgrading](#upgrading) · [Development](#development)
 
@@ -15,13 +18,13 @@ RuleEngine evaluates expressions against .NET objects and collections. You can a
 Choose one package. For rules defined in code, use the core package or reference `GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj` from a local checkout.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine --version 3.1.0
+dotnet add package GSoulavy.RuleEngine --version 3.2.0
 ```
 
 For JSON configuration, use the following package or reference `GSoulavy.RuleEngine.Json/GSoulavy.RuleEngine.Json.csproj`. NuGet brings in both the core and `System.Text.Json`.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine.Json --version 3.1.0
+dotnet add package GSoulavy.RuleEngine.Json --version 3.2.0
 ```
 
 A **fact** is the input to a rule. Refer to its properties directly, as in `income >= 30000`. Property names ignore case and the `f.` prefix is optional. A **key** groups rules that should run together. A **registration ID** identifies one rule within a kernel, even when multiple rules have the same key.
@@ -82,7 +85,7 @@ Each C# example below can be tried independently by inserting it **before the `A
 | Calculate a value of a chosen type | `Evaluate<T, TR>(fact, expression)` | `TR` |
 | Obtain a reusable function | `Compile<T, TR>(expression)` | `Func<T, TR>` |
 
-`Kernel` implements three interfaces. Use `IKernel` for the original Boolean and registration methods. `IRuleEngine` extends it with typed evaluation, reports and rule management. `IParameterizedRuleEngine` adds the 3.0 parameter overloads and checked replacement methods. Share the same kernel instance when callers need the same registrations and cache.
+Use `IKernel` for the original Boolean and registration methods. `IRuleEngine` extends it with typed evaluation, reports and rule management. `IParameterizedRuleEngine` adds the 3.0 parameter overloads and checked replacement methods. `IRuleGroupEngine` adds group validation and diagnostics. `Kernel` implements all four. Share the same kernel instance when callers need the same registrations and cache.
 
 ## Rule selection
 
@@ -391,6 +394,42 @@ Writers publish complete snapshots. `AddRules`, `RemoveRules` and `ReplaceRules`
 
 The kernel executes predicates outside the registration lock. Synchronize your own changes to shared facts, rule source objects or input collections. A snapshot protects the registered definitions and does not copy your facts.
 
+## Nested groups
+
+Version 3.2 adds immutable rule trees. Define logical branches in code and reuse the same group with different facts and parameters. No registration is needed.
+
+```cs
+IRuleGroupEngine groups = new Kernel();
+var eligibility = RuleGroup.All(
+    Rule.When("Age >= @MinimumAge"),
+    RuleGroup.Any(Rule.When("Income >= 30000"), Rule.When("Age >= 65")),
+    RuleGroup.Not(Rule.When("Name == null")));
+var inputs = new { MinimumAge = 18 };
+var checkedGroup = groups.CheckGroup<Applicant>(eligibility, inputs);
+var decision = groups.ValidateGroupDetailed(applicant, eligibility, inputs);
+Console.WriteLine(checkedGroup.IsValid); // True
+Console.WriteLine(decision.Status);      // Failed
+foreach (var leaf in decision.Results)
+    Console.WriteLine($"{leaf.RuleId}  {leaf.Status}");
+
+var evidence = RuleGroup.AtLeast(2, Rule.When("Age >= 18"),
+    Rule.When("Income >= 30000"), Rule.When("Name != null"));
+Console.WriteLine(groups.ValidateGroup(applicant, evidence)); // True
+```
+
+| Operator | Decision |
+| --- | --- |
+| `All(children)` | Every participating child passes. |
+| `Any(children)` | At least one participating child passes. |
+| `Not(child)` | Invert a single required decision. Errors and missing decisions stay unchanged. |
+| `AtLeast(minimum, children)` | At least the requested number of direct children pass. Each subgroup counts once. |
+
+- Each group requires at least one child. Null children and thresholds outside 1 through the number of children are rejected at construction.
+- Disabled conditions are skipped. No enabled leaves gives `NoMatchingRules`. Warnings and information remain visible but cast no vote. An advisory-only group passes on its own and contributes no vote to a parent. Disabling a condition never reduces the threshold.
+- `ValidateGroup` short-circuits and propagates exceptions it encounters. `ValidateGroupDetailed` visits every enabled leaf. A technical error in any visited branch takes precedence over the logical decision. Inspect `Children` for the tree or `Results` for the evaluated leaves in order. A false leaf can be part of a passing `Any` or `Not` branch.
+- `CheckGroup<T>` checks every leaf, including disabled ones, without running predicates. A successful check confirms compilation only.
+- Use `new RuleCondition(rule)` for a leaf with metadata. `RuleGroup.FromRules(document.Rules)` copies a nonempty list, including parsed JSON definitions, into an `All` group. `RuleGroup.FromEngine(engine, key)` captures matching registrations with their IDs. Both are snapshots. Rebuild the group after changes to the source. The 3.1 JSON schema continues to represent flat rule lists.
+
 ## JSON rule configuration
 
 Install `GSoulavy.RuleEngine.Json` and add `using GSoulavy.RuleEngine.Json;` at the top of the [quick start](#quick-start). Keep the same `engine` and `Applicant` type. Save the following document as `rules.json` in the application's working directory.
@@ -622,7 +661,7 @@ Publishing a GitHub release runs the same checks. The release workflow accepts a
 
 After verification, the publish job downloads both tested packages and uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). It checks for both files, pushes the core first, then the JSON package, and skips duplicate versions on retries. Only this job has `id-token: write`. The [NuGet login action](https://github.com/NuGet/login) exchanges a GitHub Actions OIDC token for a short-lived API key immediately before the push. The workflow does not read a stored `NUGET_API_KEY` secret.
 
-The [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedpublishing) for this repository is named `rule-engine-release`. **Before the first JSON release**, ensure Trusted Publishing covers both exact package IDs and permits creating `GSoulavy.RuleEngine.Json`. After the first publication, restrict pushes to new versions of those packages. The intended steady-state settings are below.
+The [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedpublishing) for this repository is named `rule-engine-release`. It permits new versions of the two existing package IDs.
 
 | Setting | Value |
 | --- | --- |
