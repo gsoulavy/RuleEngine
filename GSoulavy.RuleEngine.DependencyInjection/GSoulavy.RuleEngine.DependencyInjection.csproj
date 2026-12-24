@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>8.0</LangVersion>
+    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+    <NuGetAuditMode>all</NuGetAuditMode>
+    <Authors>Gab Soulavy</Authors>
+    <Company>Gab Soulavy</Company>
+    <Description>Register GSoulavy.RuleEngine kernels and typed rule sets with Microsoft.Extensions.DependencyInjection.</Description>
+    <Copyright>Gab Soulavy</Copyright>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/gsoulavy/RuleEngine</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/gsoulavy/RuleEngine.git</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageTags>Rules Engine validation dependency-injection</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <Version>3.4.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GSoulavy.RuleEngine\GSoulavy.RuleEngine.csproj" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.16" />
+    <None Include="..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

@@ -14,11 +14,13 @@
 
   <ItemGroup>
     <PackageReference Include="xunit.v3" Version="4.0.4" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\GSoulavy.RuleEngine\GSoulavy.RuleEngine.csproj" />
     <ProjectReference Include="..\GSoulavy.RuleEngine.Json\GSoulavy.RuleEngine.Json.csproj" />
+    <ProjectReference Include="..\GSoulavy.RuleEngine.AspNetCore\GSoulavy.RuleEngine.AspNetCore.csproj" />
   </ItemGroup>
 
 </Project>

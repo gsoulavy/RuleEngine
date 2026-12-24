@@ -39,11 +39,16 @@ jobs:
           NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
           version="${RELEASE_TAG#v}"
-          core="$RUNNER_TEMP/package/GSoulavy.RuleEngine.$version.nupkg"
-          json="$RUNNER_TEMP/package/GSoulavy.RuleEngine.Json.$version.nupkg"
-          test -f "$core"
-          test -f "$json"
-          for package in "$core" "$json"; do
+          packages=(
+            "$RUNNER_TEMP/package/GSoulavy.RuleEngine.$version.nupkg"
+            "$RUNNER_TEMP/package/GSoulavy.RuleEngine.Json.$version.nupkg"
+            "$RUNNER_TEMP/package/GSoulavy.RuleEngine.DependencyInjection.$version.nupkg"
+            "$RUNNER_TEMP/package/GSoulavy.RuleEngine.AspNetCore.$version.nupkg"
+          )
+          for package in "${packages[@]}"; do
+            test -f "$package"
+          done
+          for package in "${packages[@]}"; do
             dotnet nuget push "$package" --skip-duplicate \
               --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
           done

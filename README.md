@@ -1,4 +1,4 @@
-# GSoulavy.RuleEngine 3.3
+# GSoulavy.RuleEngine 3.4
 
 [![.NET](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/ci.yml)
 [![Release to NuGet](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml/badge.svg)](https://github.com/gsoulavy/RuleEngine/actions/workflows/release.yml)
@@ -8,6 +8,7 @@ RuleEngine evaluates expressions against .NET objects and collections. You can a
 
 ### What's new
 
+- **3.4** · [Dependency injection and ASP.NET Core](#dependency-injection-and-aspnet-core) provide shared services and Minimal API validation.
 - **3.3** · [Fluent definitions](#fluent-definitions) combine typed predicates and expressions.
 - **3.2** · [Nested groups](#nested-groups) combine conditions with `All`, `Any`, `Not` and `AtLeast`.
 - **3.1** · [GSoulavy.RuleEngine.Json](#json-rule-configuration) adds versioned JSON documents, snapshot export and checked reloading.
@@ -19,13 +20,13 @@ RuleEngine evaluates expressions against .NET objects and collections. You can a
 Choose one package. For rules defined in code, use the core package or reference `GSoulavy.RuleEngine/GSoulavy.RuleEngine.csproj` from a local checkout.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine --version 3.3.0
+dotnet add package GSoulavy.RuleEngine --version 3.4.0
 ```
 
 For JSON configuration, use the following package or reference `GSoulavy.RuleEngine.Json/GSoulavy.RuleEngine.Json.csproj`. NuGet brings in both the core and `System.Text.Json`.
 
 ```sh
-dotnet add package GSoulavy.RuleEngine.Json --version 3.3.0
+dotnet add package GSoulavy.RuleEngine.Json --version 3.4.0
 ```
 
 A **fact** is the input to a rule. Refer to its properties directly, as in `income >= 30000`. Property names ignore case and the `f.` prefix is optional. A **key** groups rules that should run together. A **registration ID** identifies one rule within a kernel, even when multiple rules have the same key.
@@ -67,7 +68,7 @@ Failed  age >= 18
 Passed  income >= 30000
 ```
 
-Each C# example below can be tried independently by inserting it **before the `Applicant` declaration** in this program. Start with the original two rules each time.
+Except for the standalone web app, try each C# example independently by inserting it **before the `Applicant` declaration** in this program. Start with the original two rules each time.
 
 ## Choosing a method
 
@@ -456,6 +457,63 @@ foreach (var result in rules.ValidateDetailed(applicant, values).Results)
 - `RuleSet<T>` owns its tree. Passing an `IRuleGroupEngine` to `For<T>(engine)` shares the engine's expression cache. The tree is independent of its registered rules. Keys on tree leaves are diagnostic metadata.
 - Typed predicates are ordinary `Func<T, bool>` delegates. They run directly and appear as `[typed predicate]` in reports. They bypass the expression cache and cannot be exported as JSON. Use stable codes to identify them. Avoid capturing mutable state when sharing definitions across threads or versions.
 
+## Dependency injection and ASP.NET Core
+
+Version 3.4 introduces two optional packages. Install the one that fits your host. Keep package versions aligned.
+
+| Package | Use |
+| --- | --- |
+| `GSoulavy.RuleEngine.DependencyInjection` | Register a shared kernel and typed rule sets in an `IServiceCollection`. Requires a DI provider such as Microsoft.Extensions.DependencyInjection in your host. |
+| `GSoulavy.RuleEngine.AspNetCore` | Add Minimal API endpoint filters on .NET 10 or later. Includes the dependency injection package transitively. |
+
+### Service registration
+
+Add `using Microsoft.Extensions.DependencyInjection;` to a host that has a service collection. Configure the kernel before registering typed sets. With the JSON package installed, the initializer can call `kernel.ReloadJsonFile<Applicant>(path, parameters)` and check `Succeeded`. If initial configuration is mandatory, throw when it fails and resolve the kernel at startup.
+
+`AddRuleEngine()` registers one singleton `Kernel` per service provider. The `IKernel`, `IRuleEngine`, `IParameterizedRuleEngine` and `IRuleGroupEngine` aliases share its registrations and cache. `AddRuleSet<T>` uses the shared evaluator and also registers the engine with defaults if necessary. These methods preserve earlier registrations. The initializer runs on first resolution. Keep singleton predicates independent of scoped services and request data.
+
+### Minimal API example
+
+In a .NET 10 or later web project, install the web integration.
+
+```sh
+dotnet add package GSoulavy.RuleEngine.AspNetCore --version 3.4.0
+```
+
+Use this standalone `Program.cs` with the Web SDK and implicit usings enabled.
+
+```cs
+using GSoulavy.RuleEngine;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddRuleEngine(options =>
+{
+    options.ExpressionCacheCapacity = 500;
+    options.CaseSensitiveRuleKeys = false;
+    options.Initialize = kernel => kernel.AddRule(new Rule
+    {
+        Key = "Eligibility", Code = "AGE", Expression = "Age >= @Min",
+        FailureMessage = "The applicant must be at least 18."
+    });
+});
+builder.Services.AddRuleSet<Applicant>(rules => rules
+    .Rule("INCOME").When(a => a.Income >= 30000)
+    .WithMessage("The minimum income is 30000.").Build());
+
+var app = builder.Build();
+app.MapPost("/apply", (Applicant applicant) => Results.Ok(applicant))
+    .WithRuleValidation<Applicant>("eligibility", _ => new { Min = 18 })
+    .WithRuleSetValidation<Applicant>();
+app.Run();
+
+public sealed record Applicant(string? Name, int Age, int Income);
+```
+
+- `WithRuleValidation<T>` checks the current registered rules with `ValidateAllDetailed`. Supply a key to select a group. A successful reload affects future requests.
+- `WithRuleSetValidation<T>` checks the singleton `RuleSet<T>`. Both filters accept an optional parameter factory receiving the current `HttpContext`. The handler must have exactly one argument declared as `T`.
+- Successful validation continues to the next filter or handler. A business failure returns HTTP 400 validation problem details. For example, posting `{"name":"Sam","age":17,"income":42000}` gives an `errors.AGE` entry. Duplicate codes retain all messages. Missing codes and composite failures use `$` as a fallback. Only direct required failures of a root `All` expose messages from a typed set. Review all public codes and messages for suitability.
+- Advisory failures alone allow the request through. Missing active rules or a technical rule error returns HTTP 500 with a generic title. These responses omit expressions, exceptions and internal diagnostics.
+
 ## JSON rule configuration
 
 Install `GSoulavy.RuleEngine.Json` and add `using GSoulavy.RuleEngine.Json;` at the top of the [quick start](#quick-start). Keep the same `engine` and `Applicant` type. Save the following document as `rules.json` in the application's working directory.
@@ -668,7 +726,7 @@ The existing `IRule`, `IKernel` and `IRuleEngine` contracts are unchanged. Metad
 
 ## Development
 
-Both libraries target `netstandard2.0`. The tests use xUnit v3 with Microsoft.Testing.Platform. Run these commands from the repository root.
+The core, JSON and dependency injection packages target `netstandard2.0`. The ASP.NET Core package targets `net10.0` and references the ASP.NET Core shared framework. The tests use xUnit v3 with Microsoft.Testing.Platform. Run these commands from the repository root.
 
 ```sh
 dotnet restore GSoulavy.RuleEngine.sln
@@ -681,13 +739,13 @@ The .NET 10 SDK builds and runs the `net10.0` tests. With the .NET 11 SDK, insta
 
 ### CI and releases
 
-Pushes and pull requests targeting `master` run the build and tests on Windows and Linux. CI audits direct and transitive packages, treats warnings as errors, tests .NET 10 and 11, and archives both NuGet packages from the Linux build.
+Pushes and pull requests targeting `master` run the build and tests on Windows and Linux. CI audits direct and transitive packages, treats warnings as errors, tests .NET 10 and 11, and archives all four NuGet packages from the Linux build.
 
 Publishing a GitHub release runs the same checks. The release workflow accepts a three-part version with an optional `v` prefix and prerelease suffix, such as `3.1.0` or `v3.1.0-rc.1`. A local `dotnet pack` only creates packages.
 
-After verification, the publish job downloads both tested packages and uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). It checks for both files, pushes the core first, then the JSON package, and skips duplicate versions on retries. Only this job has `id-token: write`. The [NuGet login action](https://github.com/NuGet/login) exchanges a GitHub Actions OIDC token for a short-lived API key immediately before the push. The workflow does not read a stored `NUGET_API_KEY` secret.
+After verification, the publish job uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). It checks for all four files before pushing the core, JSON, dependency injection and ASP.NET Core packages in that order. Retries skip duplicate versions. Only this job has `id-token: write`. The [NuGet login action](https://github.com/NuGet/login) exchanges a GitHub Actions OIDC token for a short-lived API key immediately before the push. The workflow does not read a stored `NUGET_API_KEY` secret.
 
-The [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedpublishing) for this repository is named `rule-engine-release`. It permits new versions of the two existing package IDs.
+**Before publishing 3.4 or later for the first time**, extend the [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedpublishing) named `rule-engine-release` to include `GSoulavy.RuleEngine.DependencyInjection` and `GSoulavy.RuleEngine.AspNetCore` alongside the core and JSON IDs. Allow creation of these packages for the first push, then limit all four exact IDs to new versions. The table shows the intended settings after publication.
 
 | Setting | Value |
 | --- | --- |
@@ -697,7 +755,7 @@ The [NuGet.org Trusted Publishing policy](https://www.nuget.org/account/trustedp
 | Workflow file | `release.yml` |
 | GitHub environment | Leave blank |
 | Scope | Push only new package versions |
-| Glob Patterns and Packages | `GSoulavy.RuleEngine` and `GSoulavy.RuleEngine.Json` |
+| Glob Patterns and Packages | `GSoulavy.RuleEngine`, `GSoulavy.RuleEngine.Json`, `GSoulavy.RuleEngine.DependencyInjection`, `GSoulavy.RuleEngine.AspNetCore` |
 
 ## License
 

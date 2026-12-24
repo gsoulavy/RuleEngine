@@ -59,13 +59,13 @@ jobs:
         run: dotnet test --solution GSoulavy.RuleEngine.sln -c Release -f net10.0 --no-build --minimum-expected-tests 1
       - name: Test .NET 11
         run: dotnet test --solution GSoulavy.RuleEngine.sln -c Release -f net11.0 --no-build --minimum-expected-tests 1
-      - name: Pack both tested libraries
+      - name: Pack the tested libraries
         if: runner.os == 'Linux'
         run: |
           dotnet pack GSoulavy.RuleEngine.sln -c Release --no-build \
             --output "$RUNNER_TEMP/package" ${RELEASE_VERSION:+-p:Version="$RELEASE_VERSION"}
           packages=("$RUNNER_TEMP"/package/GSoulavy.RuleEngine.*.nupkg)
-          test "${#packages[@]}" -eq 2
+          test "${#packages[@]}" -eq 4
       - name: Archive NuGet packages
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
